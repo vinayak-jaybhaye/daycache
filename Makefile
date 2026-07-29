@@ -52,7 +52,7 @@ dev.workers: ## Start all three background workers in parallel
 	$(MAKE) -j3 dev.worker.media dev.worker.embedding dev.worker.ai
 
 dev.all: ## Start the FastAPI server and all workers in parallel
-	$(MAKE) -j4 dev.api dev.worker.media dev.worker.embedding dev.worker.ai
+	$(MAKE) -j4 dev.api dev.web dev.worker.media dev.worker.embedding dev.worker.ai
 
 dev.infra: ## Start local infrastructure (Postgres, Redis) in the background
 	$(DOCKER) up -d

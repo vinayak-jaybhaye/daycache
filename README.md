@@ -37,27 +37,34 @@ daycache/
 # 1. Install all dependencies and git hooks
 make setup
 
-# 2. Start local infrastructure (Postgres + Redis)
+# 2. Start local infrastructure (Postgres + Redis + LocalStack S3)
 make dev.infra
 
 # 3. Run database migrations
 make db.migrate
 
-# 4. Start the API and web servers (each in a separate terminal)
-make dev.api
-make dev.web
+# 4. Start everything (API + web + background workers)
+make dev.all
 ```
 
-The web app is available at **http://localhost:3000** and the API at **http://localhost:8000**.
+Or start services individually:
+
+```bash
+make dev.api       # FastAPI at http://localhost:8000
+make dev.web       # Next.js at http://localhost:3000
+make dev.workers   # Media, Embedding, AI workers
+```
 
 ## Common Commands
 
 | Command | Description |
 |---|---|
 | `make setup` | Install deps + git hooks |
+| `make dev.all` | Start API + web + all workers |
 | `make dev.web` | Next.js dev server |
 | `make dev.api` | FastAPI dev server |
-| `make dev.infra` | Start Postgres + Redis |
+| `make dev.workers` | Start all background workers |
+| `make dev.infra` | Start Postgres + Redis + LocalStack |
 | `make lint` | Lint all code |
 | `make format` | Auto-format all code |
 | `make type-check` | Run Pyright + tsc |
@@ -71,10 +78,20 @@ Run `make help` for the complete list.
 
 ## Documentation
 
-- [Local Development](docs/local-development.md)
-- [Architecture](docs/architecture.md)
-- [API Conventions](docs/api-conventions.md)
-- [Database Design](docs/database.md)
-- [Coding Guidelines](docs/coding-guidelines.md)
-- [Deployment](docs/deployment.md)
-- [Architecture Decision Records](docs/adr/)
+Full documentation is in [`docs/`](docs/README.md).
+
+| Document | Description |
+|----------|-------------|
+| [Local Development](docs/local-development.md) | Setup, Make targets, test suite, troubleshooting |
+| [Architecture](docs/architecture.md) | System layers, request flow, module structure |
+| [API Reference](docs/api-reference.md) | All endpoints, request/response schemas, errors |
+| [API Conventions](docs/api-conventions.md) | Error envelopes, pagination, naming rules |
+| [Database Design](docs/database.md) | Schema, indexes, enums, ER diagram |
+| [Configuration](docs/configuration.md) | Environment variables and defaults |
+| [Workers](docs/workers.md) | ARQ background workers, queues, cron jobs |
+| [AI & Search](docs/ai-and-search.md) | LLM providers, embeddings, search modes, personas |
+| [Security](docs/security.md) | Auth flow, cookie sessions, password hashing |
+| [Deployment](docs/deployment.md) | Docker Compose, CI pipelines, production signals |
+| [Coding Guidelines](docs/coding-guidelines.md) | Layer rules, linting, type checking config |
+| [Design Decisions](docs/design-decisions.md) | Trade-offs, limitations, known issues |
+| [ADRs](docs/adr/) | Architecture Decision Records |

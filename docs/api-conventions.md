@@ -1,117 +1,183 @@
 # API Conventions
 
-Standards for designing and implementing REST endpoints in DayCache.
+> Source of truth: [`apps/api/app/exceptions/`](../apps/api/app/exceptions/), [`apps/api/app/middleware/`](../apps/api/app/middleware/), [`apps/api/app/api/`](../apps/api/app/api/)
 
-## Base URL
+---
+
+## 1. URL Structure
+
+All API endpoints are prefixed with `/api/v1/`:
 
 ```
 /api/v1/{resource}
+/api/v1/{resource}/{id}
+/api/v1/{resource}/{id}/{sub-resource}
 ```
 
-All endpoints are versioned. The version is part of the URL path, not a header.
+Resource names are **plural** (e.g., `entries`, `tags`, `collections`, `sessions`).
 
-## HTTP Methods
+---
 
-| Method | Usage |
-|---|---|
-| `GET` | Retrieve a resource or collection |
-| `POST` | Create a new resource |
-| `PATCH` | Partial update of an existing resource |
-| `DELETE` | Remove a resource |
+## 2. HTTP Methods
 
-Use `PUT` only for full resource replacement (rare).
+| Method | Purpose | Typical Status |
+|--------|---------|---------------|
+| `GET` | Retrieve resources | `200 OK` |
+| `POST` | Create a resource | `201 Created` |
+| `PATCH` | Partial update | `200 OK` |
+| `DELETE` | Remove a resource | `204 No Content` |
 
-## Resource Naming
+`PUT` is not used. All updates are partial via `PATCH`.
 
-- Use **plural nouns**: `/journals`, `/entries`, `/users`
-- Use **kebab-case** for multi-word resources: `/journal-entries`
-- Nest sub-resources under their parent: `/journals/{id}/entries`
-- Keep nesting to one level maximum
+---
 
-## Request & Response
+## 3. Error Envelope
 
-### Request bodies
-All request bodies use JSON. Validated by Pydantic schemas named `{Resource}Create` or `{Resource}Update`.
-
-### Response bodies
-Successful responses return a JSON object. Collections include pagination metadata.
+Every error response follows a consistent JSON envelope:
 
 ```json
-// Single resource
 {
-  "id": "uuid",
-  "created_at": "2024-01-01T00:00:00Z",
-  ...
+  "error": "NOT_FOUND",
+  "detail": "Entry not found.",
+  "request_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
 }
+```
 
-// Collection
+| Field | Type | Description |
+|-------|------|-------------|
+| `error` | string | Machine-readable error code (uppercase, underscore-separated) |
+| `detail` | string | Human-readable message |
+| `request_id` | string | Correlation ID (from `X-Request-ID` header or auto-generated) |
+
+### Validation Errors
+
+Validation failures include an additional `errors` array:
+
+```json
+{
+  "error": "VALIDATION_ERROR",
+  "detail": "Request validation failed.",
+  "errors": [
+    { "field": "body → email", "msg": "value is not a valid email address" },
+    { "field": "body → password", "msg": "String should have at least 8 characters" }
+  ],
+  "request_id": "..."
+}
+```
+
+### Error Code Reference
+
+| HTTP Status | Code | When |
+|-------------|------|------|
+| `401` | `UNAUTHORIZED` | Missing or invalid session cookie |
+| `403` | `FORBIDDEN` | Insufficient permissions |
+| `404` | `NOT_FOUND` | Resource not found |
+| `409` | `CONFLICT` | Duplicate resource or optimistic lock violation |
+| `410` | `GONE` | Resource expired (e.g., upload URL) |
+| `422` | `UNPROCESSABLE` | Business rule violation |
+| `422` | `VALIDATION_ERROR` | Pydantic schema validation failure |
+| `500` | `INTERNAL_ERROR` | Unhandled server error |
+
+---
+
+## 4. Pagination
+
+### Keyset Pagination (Journal Entries)
+
+The primary list endpoint (`GET /entries`) uses **keyset pagination** with opaque cursors:
+
+```json
 {
   "items": [...],
-  "total": 100,
-  "page": 1,
-  "page_size": 20
+  "next_cursor": "base64-encoded-cursor-string",
+  "has_more": true
 }
 ```
 
-### Timestamps
-All timestamps are ISO 8601 UTC strings: `"2024-01-01T12:00:00Z"`.
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `limit` | int | 20 | Page size (1–100) |
+| `cursor` | string | null | Opaque cursor from `next_cursor` of previous response |
 
-### IDs
-All IDs are UUIDs v4, returned as strings.
+### Timestamp Cursor Pagination (Recall/Reflect Messages)
 
-## HTTP Status Codes
+Message endpoints use a `before` timestamp cursor:
 
-| Code | Meaning |
-|---|---|
-| `200` | Success (GET, PATCH) |
-| `201` | Created (POST) |
-| `204` | No Content (DELETE) |
-| `400` | Bad Request — invalid input |
-| `401` | Unauthorized — missing or invalid token |
-| `403` | Forbidden — authenticated but lacks permission |
-| `404` | Not Found |
-| `409` | Conflict — e.g., duplicate resource |
-| `422` | Unprocessable Entity — validation error (FastAPI default) |
-| `500` | Internal Server Error |
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `before` | datetime | Return messages created before this timestamp |
+| `limit` | int (1–100) | Page size |
+| `date` | date | Filter to a specific calendar day |
 
-## Error Format
+### Offset Pagination (Search)
 
-FastAPI 422 validation errors follow Pydantic's default format. All other errors use:
+Search uses classic `skip`/`limit`:
 
-```json
-{
-  "detail": "Human-readable error message"
-}
-```
+| Parameter | Type | Default |
+|-----------|------|---------|
+| `skip` | int | 0 |
+| `limit` | int | 20 |
 
-## Authentication
+---
 
-All protected endpoints require a `Bearer` token in the `Authorization` header:
+## 5. Response Correlation
 
-```
-Authorization: Bearer <jwt_token>
-```
+Every response includes an `X-Request-ID` header that correlates to:
+- The access log entry for the request
+- Any error response `request_id` field
+- Exception handler log entries
 
-## Pagination
+Clients can supply their own `X-Request-ID` in the request header; otherwise one is auto-generated.
 
-List endpoints support `page` and `page_size` query parameters:
+---
 
-```
-GET /api/v1/journals?page=1&page_size=20
-```
+## 6. Authentication
 
-Default page size: **20**. Maximum page size: **100**.
+All endpoints require authentication via `daycache_session` HTTP-only cookie unless explicitly marked as public.
 
-## Filtering & Sorting
+Public endpoints:
+- `GET /api/v1/health`
+- `GET /api/v1/ready`
+- `POST /api/v1/auth/register`
+- `POST /api/v1/auth/login`
 
-- Filter by field value: `?status=published`
-- Sort: `?sort=created_at&order=desc`
+---
 
-## Versioning Policy
+## 7. Streaming Responses
 
-When breaking changes are required, a new version prefix (`/api/v2/`) is introduced. Old versions are supported for a minimum of 6 months with deprecation notices in response headers:
+Recall and Reflect message endpoints return `StreamingResponse` with:
+- Content-Type: `text/event-stream`
+- Cache-Control: `no-cache`
+- Connection: `keep-alive`
 
-```
-Deprecation: true
-Sunset: Sat, 01 Jan 2026 00:00:00 GMT
-```
+The client should consume these via the [EventSource API](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) or equivalent SSE client.
+
+---
+
+## 8. Naming Conventions
+
+| Context | Convention | Example |
+|---------|-----------|---------|
+| URL paths | lowercase, plural, single-word segments | `/api/v1/entries`, `/api/v1/collections` |
+| Query params | snake_case | `?start_date=2026-01-01` |
+| Request/Response fields | snake_case | `content_text`, `is_favorite` |
+| Error codes | UPPER_SNAKE_CASE | `NOT_FOUND`, `VALIDATION_ERROR` |
+| Database columns | snake_case | `created_at`, `user_id` |
+| Python modules | snake_case | `journal.py`, `arq_settings.py` |
+
+> **Note**: Multi-word resource names use compound paths via sub-routing (e.g., AI summaries are at `/api/v1/ai/summaries/{scope}`, not `/api/v1/ai-summaries`).
+
+---
+
+## 9. Soft Delete
+
+Soft-deleted resources (entries, users) are excluded from all queries by default. They are never returned to the API. Soft delete uses a `deleted_at` timestamp column.
+
+---
+
+## 10. Optimistic Locking
+
+Journal entries use a `version` integer column:
+- Client must include current `version` when updating
+- If the version doesn't match, SQLAlchemy raises `StaleDataError`
+- The global handler converts this to `409 CONFLICT` with message "The entry has been updated by another client."

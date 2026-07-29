@@ -1,112 +1,195 @@
 # Coding Guidelines
 
-Standards for writing consistent, maintainable code in DayCache.
-
-## General Principles
-
-1. **Clarity over cleverness** — write code for the next developer, not the compiler.
-2. **Prefer established patterns** — when adding new code, look for existing patterns in the codebase first.
-3. **No magic** — avoid hidden side effects, implicit behavior, or surprising abstractions.
-4. **Fail loudly** — raise errors explicitly; never silently swallow exceptions.
-5. **One responsibility** — functions and classes should do one thing well.
+> Source of truth: [`apps/api/pyproject.toml`](../apps/api/pyproject.toml), [`apps/api/app/services/__init__.py`](../apps/api/app/services/__init__.py), [`.pre-commit-config.yaml`](../.pre-commit-config.yaml)
 
 ---
 
-## Python (Backend)
+## 1. Layer Rules
 
-### Style
-- Formatted and linted by **ruff** (enforced automatically via pre-commit).
-- Line length: **88** characters.
-- Imports: **isort** order enforced by ruff's `I` ruleset (stdlib → third-party → local).
-- Type annotations are **required** on all public functions and class attributes.
-- Pyright runs in `strict` mode — no `Any` unless justified with a comment.
+The codebase enforces strict **unidirectional dependencies** between layers:
 
-### Naming
-| Entity | Convention | Example |
-|---|---|---|
-| Module | `snake_case` | `journal_service.py` |
-| Class | `PascalCase` | `JournalService` |
-| Function / variable | `snake_case` | `get_entry_by_id` |
-| Constant | `UPPER_SNAKE_CASE` | `MAX_PAGE_SIZE = 100` |
-| Private | leading `_` | `_build_query` |
-
-### Module structure (per feature)
-Each `modules/{feature}/` directory follows this layout:
 ```
-router.py      # FastAPI router — only HTTP concerns
-service.py     # Business logic — calls repositories
-repository.py  # Database queries — SQLAlchemy only
-schemas.py     # Pydantic request/response models
-models.py      # SQLAlchemy ORM models (when added)
+api/ → modules/ → db/
+                → services/
 ```
 
-### Error handling
-- Use FastAPI's `HTTPException` at the router layer only.
-- Services raise domain exceptions (e.g., `JournalNotFoundError`).
-- Routers catch domain exceptions and convert them to HTTP responses.
+### Import Policy
 
-### Tests
-- One test file per module file: `test_journal_service.py` → `journal_service.py`.
-- Use `pytest-asyncio` for async tests.
-- Use `httpx.AsyncClient` for integration tests against the FastAPI app.
-- Factory functions or fixtures for test data — no raw SQL in tests.
+| Layer | May Import From | Must NOT Import |
+|-------|-----------------|-----------------|
+| `api/` (routes) | `modules/`, `core/`, `db/models` (for type hints) | `services/` directly |
+| `modules/` (business logic) | `db/`, `services/`, `core/` | `api/` |
+| `db/` (models, repos) | `core/` only | `modules/`, `services/`, `api/` |
+| `services/` (external integrations) | `core/` only | `modules/`, `db/`, `api/` |
+
+> **Critical**: Services must never contain business rules. Services must never import from `app.modules`. Modules may depend on services; the reverse is forbidden.
 
 ---
 
-## TypeScript (Frontend)
+## 2. Module Structure
 
-### Style
-- Formatted by **Prettier** and linted by **ESLint** (enforced via pre-commit).
-- Line length: **100** characters.
-- No `any` — use `unknown` and narrow where needed.
-- Prefer `interface` over `type` for object shapes; use `type` for unions and primitives.
+Each domain module follows a consistent internal structure:
 
-### Naming
-| Entity | Convention | Example |
-|---|---|---|
-| Component | `PascalCase` | `JournalEntry.tsx` |
-| Hook | `camelCase` prefixed `use` | `useJournalEntry.ts` |
-| Utility | `camelCase` | `formatDate.ts` |
-| Type/Interface | `PascalCase` | `JournalEntry`, `ApiResponse` |
-| CSS class | Tailwind utilities only | — |
-
-### Component conventions
-- Prefer **named exports** over default exports for non-page components.
-- Keep components small — if a component exceeds ~150 lines, split it.
-- Co-locate component-specific types at the top of the file.
-- Extract complex logic to a custom hook.
-
-### Feature module structure
 ```
-features/{feature}/
-  components/   Feature-specific components
-  hooks/        Feature-specific hooks
-  api.ts        API calls for this feature
-  types.ts      Feature-specific types
-  index.ts      Public API (barrel export)
+modules/{domain}/
+├── router.py     # FastAPI router (only for Recall/Reflect which define their own)
+├── service.py    # Business logic, orchestration
+├── schemas.py    # Pydantic request/response models
+└── tasks.py      # Background task functions (optional)
 ```
 
-### State management
-- Server state: fetch via `lib/api/` — React Server Components where possible.
-- Client state: React `useState` / `useReducer` for local UI state.
-- Global state: Context API for lightweight shared state (auth, theme).
-- Avoid over-engineering — no Redux unless clearly justified.
+For modules routed through `api/v1/*.py`:
+```
+api/v1/{domain}.py       # Route definitions
+modules/{domain}/
+├── service.py
+└── schemas.py
+```
 
 ---
 
-## Git
+## 3. Python Style (Ruff)
 
-- **Commits** follow [Conventional Commits](https://www.conventionalcommits.org/):
-  - `feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`, `ci:`
-- **Branches**: `feat/`, `fix/`, `chore/` prefixes (e.g., `feat/journal-crud`).
-- **PRs**: squash-merge into `main` after review.
-- **No force-push** to `main` or `develop`.
+> Config: [`apps/api/pyproject.toml`](../apps/api/pyproject.toml) `[tool.ruff]`
+
+| Setting | Value |
+|---------|-------|
+| Target version | Python 3.12 |
+| Line length | 88 |
+| Source roots | `app`, `tests` |
+| Quote style | Double |
+| Indent style | Space |
+
+### Enabled Lint Rules
+
+| Code | Plugin | Purpose |
+|------|--------|---------|
+| `E` | pycodestyle | Style errors |
+| `W` | pycodestyle | Style warnings |
+| `F` | pyflakes | Logical errors |
+| `I` | isort | Import sorting |
+| `UP` | pyupgrade | Python 3.12+ syntax |
+| `B` | flake8-bugbear | Common bug patterns |
+| `SIM` | flake8-simplify | Code simplification |
+| `C4` | flake8-comprehensions | Better comprehensions |
+| `PTH` | flake8-use-pathlib | pathlib over os.path |
+| `RUF` | ruff-specific | Ruff's own rules |
+
+### Suppressed Rules
+
+| Code | Reason |
+|------|--------|
+| `E501` | Line length handled by formatter |
+| `B008` | `Depends()` in argument defaults is canonical FastAPI |
+| `UP046` | `Generic[T]` preferred for compatibility |
 
 ---
 
-## Environment Variables
+## 4. Type Checking (Pyright)
 
-- Never hardcode environment-specific values.
-- All env vars must have an entry in `.env.example` with a comment.
-- Access backend config through `app.core.config` (a typed Pydantic `Settings` object).
-- Access frontend config through `NEXT_PUBLIC_*` variables only for client-side values.
+> Config: [`apps/api/pyproject.toml`](../apps/api/pyproject.toml) `[tool.pyright]`
+
+| Setting | Value |
+|---------|-------|
+| Mode | `strict` |
+| Python version | 3.12 |
+| Include | `app`, `tests` |
+| `reportMissingImports` | `true` |
+| `reportMissingTypeStubs` | `false` |
+| `reportUnknownMemberType` | `false` |
+| `reportUnknownVariableType` | `false` |
+| `reportUnknownArgumentType` | `false` |
+
+---
+
+## 5. TypeScript Style
+
+### ESLint
+
+Standard Next.js ESLint configuration with `--max-warnings 0` (zero tolerance).
+
+### Prettier
+
+Format check via `pnpm exec prettier --write .` (runs in `apps/web/`).
+
+### Type Checking
+
+`tsc --noEmit` — full TypeScript type checking without emitting files.
+
+---
+
+## 6. Testing Conventions
+
+| Setting | Value |
+|---------|-------|
+| Framework | pytest ≥ 8.3 |
+| Async mode | `auto` (`asyncio_mode = "auto"`) |
+| Test paths | `tests/` |
+| Markers | `--strict-markers` |
+| Output | `-ra` (show summary of all except passed) |
+
+### Test Isolation
+
+Tests use **transaction rollback** for isolation — no table truncation between tests. The `db_session` fixture:
+1. Begins a transaction
+2. Overrides `get_db` to share the test session
+3. Rolls back on teardown
+
+---
+
+## 7. Repository Pattern
+
+All database access goes through **Repository** classes in `db/repositories/`:
+
+```python
+class JournalRepository:
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    async def get_by_id(self, id: UUID) -> JournalEntry | None: ...
+    async def list_by_user(self, user_id: UUID, ...) -> list[JournalEntry]: ...
+```
+
+Rules:
+- Repositories only handle query construction and execution
+- No business logic in repositories
+- One repository per primary model (or aggregate root)
+- All user-facing queries filter by `user_id`
+
+---
+
+## 8. ORM Model Conventions
+
+| Convention | Implementation |
+|------------|---------------|
+| All models inherit from `Base` | `DeclarativeBase` in `db/base.py` |
+| UUIDs for all PKs | `UUIDMixin` with `gen_random_uuid()` |
+| Timestamps on all tables | `TimestampMixin` (`created_at`, `updated_at`) |
+| Soft delete on user content | `SoftDeleteMixin` (`deleted_at`) |
+| Table names | Explicit `__tablename__` (snake_case, plural) |
+
+---
+
+## 9. Exception Handling
+
+Custom exceptions are raised from services and repositories. Global handlers convert them to consistent HTTP responses:
+
+```python
+# In module/service code:
+from app.exceptions import NotFoundError
+raise NotFoundError("Entry not found")
+
+# Automatically becomes:
+# HTTP 404 { "error": "NOT_FOUND", "detail": "Entry not found.", "request_id": "..." }
+```
+
+All unhandled exceptions are caught by the global `Exception` handler and return `500 INTERNAL_ERROR` without exposing internal details.
+
+---
+
+## 10. Git Workflow
+
+- **Branches**: `main`, `develop`
+- **CI triggers**: Push or PR to `main` or `develop`
+- **Pre-commit hooks**: Run on every commit (lint, format, type-check)
+- **Concurrency**: CI pipelines cancel in-progress runs for the same branch
