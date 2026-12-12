@@ -6,7 +6,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db.enums import SummaryKind, SummaryScope
 from app.db.models.ai import Summary
@@ -22,6 +22,16 @@ class SummaryRepository(BaseRepository[Summary]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session, Summary)
 
+    async def lock_journal_inputs(self, user_id: UUID) -> None:
+        """Serialize summary generation with the journal invalidation trigger."""
+        await self._session.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended(f"daycache:summaries:{user_id}", 0)
+                )
+            )
+        )
+
     async def get_latest(
         self,
         user_id: UUID,
@@ -31,10 +41,12 @@ class SummaryRepository(BaseRepository[Summary]):
         journal_entry_id: UUID | None = None,
         day_id: UUID | None = None,
         period_start: date | None = None,
+        content_hash: str | None = None,
     ) -> Summary | None:
         """Returns the most recently created summary matching the criteria.
 
-        Always filters by user_id. Returns None if no match.
+        Without a hash, return only a current summary. With a verified input
+        hash, a matching historical summary can become current again.
         """
         stmt = select(Summary).where(
             Summary.user_id == str(user_id),
@@ -55,9 +67,22 @@ class SummaryRepository(BaseRepository[Summary]):
                 return None
             stmt = stmt.where(Summary.period_start == period_start)
 
-        stmt = stmt.order_by(Summary.created_at.desc()).limit(1)
+        if content_hash is None:
+            stmt = stmt.where(Summary.is_stale.is_(False))
+        else:
+            stmt = stmt.where(Summary.content_hash == content_hash)
+
+        stmt = (
+            stmt.order_by(Summary.created_at.desc(), Summary.id.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
         res = await self._session.execute(stmt)
-        return res.scalar_one_or_none()
+        summary = res.scalar_one_or_none()
+        if summary is not None and summary.is_stale and content_hash is not None:
+            summary.is_stale = False
+            await self._session.flush()
+        return summary
 
     async def save(
         self,

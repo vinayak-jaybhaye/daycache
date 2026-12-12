@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -149,6 +150,8 @@ class Summary(UUIDMixin, Base):
     themes: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     mood_analysis: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    is_stale: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
     provider: Mapped[str] = mapped_column(Text, nullable=False)
     model: Mapped[str] = mapped_column(Text, nullable=False)

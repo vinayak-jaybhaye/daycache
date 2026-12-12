@@ -31,8 +31,6 @@ async def get_entry_summary(
     db: AsyncSession = Depends(get_db),
 ) -> SummaryResponse:
     """Fetch the latest summary for a specific journal entry, generating it on-the-fly if missing or stale."""
-    import hashlib
-
     from app.db.repositories.journal import JournalRepository
     from app.modules.ai.service import AISummaryService
 
@@ -51,29 +49,12 @@ async def get_entry_summary(
             detail="Journal entry is empty. Cannot generate summary.",
         )
 
-    # Populate hash on the fly for legacy database entries if missing
-    if not entry.content_hash:
-        entry.content_hash = hashlib.sha256(entry_text.encode("utf-8")).hexdigest()
-        await db.flush()
-
-    summary_repo = SummaryRepository(db)
-    summary = await summary_repo.get_latest(
+    summary = await AISummaryService.generate_summary(
+        db,
         user_id=current_user.id,
         scope=SummaryScope.ENTRY,
-        kind=SummaryKind.SUMMARY,
         journal_entry_id=entry_id,
     )
-
-    if not summary or summary.content_hash != entry.content_hash:
-        generated = await AISummaryService.generate_summary(
-            db,
-            user_id=current_user.id,
-            scope=SummaryScope.ENTRY,
-            journal_entry_id=entry_id,
-        )
-        if generated:
-            await db.flush()
-            summary = generated
 
     if not summary:
         raise HTTPException(
@@ -94,8 +75,6 @@ async def get_day_summary(
     db: AsyncSession = Depends(get_db),
 ) -> SummaryResponse:
     """Fetch the latest daily summary for a specific calendar date, generating it on-the-fly if missing or stale."""
-    import hashlib
-
     from sqlalchemy import select
 
     from app.db.models.journal import JournalEntry
@@ -131,42 +110,14 @@ async def get_day_summary(
             detail=f"No text content found in journal entries for date {date_val}.",
         )
 
-    # Populate hash on the fly for legacy database entries if missing
-    hashes_modified = False
-    for e in valid_entries:
-        if not e.content_hash:
-            e_text = (e.content_text or "").strip()
-            e.content_hash = hashlib.sha256(e_text.encode("utf-8")).hexdigest()
-            hashes_modified = True
-    if hashes_modified:
-        await db.flush()
-
-    # Combine entry hashes to create a deterministic daily content signature
-    combined_hashes_text = "".join(
-        e.content_hash for e in valid_entries if e.content_hash
-    )
-    day_hash = hashlib.sha256(combined_hashes_text.encode("utf-8")).hexdigest()
-
-    summary_repo = SummaryRepository(db)
-    summary = await summary_repo.get_latest(
+    summary = await AISummaryService.generate_summary(
+        db,
         user_id=current_user.id,
         scope=SummaryScope.DAY,
-        kind=SummaryKind.SUMMARY,
         day_id=day.id,
+        period_start=day.date,
+        period_end=day.date,
     )
-
-    if not summary or summary.content_hash != day_hash:
-        generated = await AISummaryService.generate_summary(
-            db,
-            user_id=current_user.id,
-            scope=SummaryScope.DAY,
-            day_id=day.id,
-            period_start=day.date,
-            period_end=day.date,
-        )
-        if generated:
-            await db.flush()
-            summary = generated
 
     if not summary:
         raise HTTPException(

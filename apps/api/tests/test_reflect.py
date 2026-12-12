@@ -540,3 +540,49 @@ async def test_gemini_provider_sdk_integration() -> None:
     embed_provider._client.aio.models.embed_content.assert_called_once()  # pyright: ignore[reportPrivateUsage]
     kwargs_embed = embed_provider._client.aio.models.embed_content.call_args[1]  # pyright: ignore[reportPrivateUsage]
     assert kwargs_embed["model"] == "text-embedding-004"
+
+
+@pytest.mark.asyncio
+async def test_reflect_refreshes_daily_summary_after_deletion(
+    async_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    await register_and_login(async_client, f"reflect-summary-{uuid4().hex}@example.com")
+    yesterday = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
+    for body in ("Deleted journal text.", "Remaining journal text."):
+        entry = await async_client.post(
+            "/api/v1/entries", json={"date": yesterday, "content": {"text": body}}
+        )
+        assert entry.status_code == 201
+        if body.startswith("Deleted"):
+            deleted_id = entry.json()["id"]
+
+    initial = await async_client.get(f"/api/v1/ai/summaries/day/{yesterday}")
+    assert initial.status_code == 200
+    deleted = await async_client.delete(f"/api/v1/entries/{deleted_id}")
+    assert deleted.status_code == 204
+
+    async def stream(prompt: str, **kwargs: Any) -> AsyncIterator[str]:
+        assert "Fresh daily summary" in prompt
+        yield "Ready"
+
+    async def generate(prompt: str, response_model: Any) -> Any:
+        assert "Remaining journal text." in prompt
+        assert "Deleted journal text." not in prompt
+        return response_model(content="Fresh daily summary")
+
+    with (
+        patch(
+            "app.modules.reflect.service.get_llm_provider",
+            return_value=MagicMock(stream=stream),
+        ),
+        patch(
+            "app.modules.ai.service.get_llm_provider",
+            return_value=MagicMock(generate=generate),
+        ),
+        patch("arq.connections.ArqRedis.enqueue_job", new_callable=AsyncMock),
+    ):
+        response = await async_client.post(
+            "/api/v1/reflect/messages", json={"content": "Hello"}
+        )
+        assert response.status_code == 200
+        assert "data: Ready" in response.text

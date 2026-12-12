@@ -14,7 +14,6 @@ from app.core.config import get_settings
 from app.db.enums import SummaryKind, SummaryScope
 from app.db.models.ai import Summary
 from app.db.models.journal import Day, JournalEntry
-from app.db.repositories.journal import JournalRepository
 from app.db.repositories.settings import SettingsRepository
 from app.db.repositories.summary import SummaryRepository
 from app.modules.ai.schemas import SummaryCreateInternal, SummaryOutput
@@ -116,60 +115,64 @@ class AISummaryService:
             logger.info("AI is disabled for user %s. Skipping summary.", user_id)
             return None
 
+        summary_repo = SummaryRepository(db)
+        await summary_repo.lock_journal_inputs(user_id)
+
         # 3. Gather text content based on scope (with dependency checking & caching)
-        journal_repo = JournalRepository(db)
         prompt_content = ""
         prompt_version = "v1"
         prompt = ""
         content_hash = ""
 
         if scope == SummaryScope.ENTRY:
-            entry = await journal_repo.get_entry_by_id(journal_entry_id, user_id)  # type: ignore[arg-type]
-            if entry is None or not entry.content_text:
+            assert journal_entry_id is not None
+            entry = await db.scalar(
+                select(JournalEntry)
+                .join(Day, JournalEntry.day_id == Day.id)
+                .where(
+                    JournalEntry.id == journal_entry_id,
+                    Day.user_id == user_id,
+                    JournalEntry.deleted_at.is_(None),
+                )
+                .execution_options(populate_existing=True)
+            )
+            if entry is None or not (entry.content_text or "").strip():
                 logger.info(
                     "Journal entry %s empty or not found. Skipping.", journal_entry_id
                 )
                 return None
 
-            entry_text = entry.content_text.strip()
-            if not entry.content_hash:
-                entry.content_hash = hashlib.sha256(
-                    entry_text.encode("utf-8")
-                ).hexdigest()
-                await db.flush()
-
-            summary_repo = SummaryRepository(db)
+            entry_text = (entry.content_text or "").strip()
+            content_hash = (
+                entry.content_hash
+                or hashlib.sha256(entry_text.encode("utf-8")).hexdigest()
+            )
             existing = await summary_repo.get_latest(
                 user_id=user_id,
-                scope=SummaryScope.ENTRY,
-                kind=SummaryKind.SUMMARY,
+                scope=scope,
+                kind=kind,
                 journal_entry_id=journal_entry_id,
+                content_hash=content_hash,
             )
-            if existing and existing.content_hash == entry.content_hash:
+            if existing:
                 return existing
 
             prompt_content = entry_text
             prompt = build_entry_summary_prompt(prompt_content)
             prompt_version = ENTRY_SUMMARY_PROMPT_VERSION
-            content_hash = entry.content_hash
 
         elif scope == SummaryScope.DAY:
-            summary_repo = SummaryRepository(db)
-            existing = await summary_repo.get_latest(
-                user_id=user_id,
-                scope=SummaryScope.DAY,
-                kind=SummaryKind.SUMMARY,
-                day_id=day_id,
-            )
-
             # Get entries to compute hash
             stmt = (
                 select(JournalEntry)
+                .join(Day, JournalEntry.day_id == Day.id)
                 .where(
+                    Day.user_id == user_id,
                     JournalEntry.day_id == str(day_id),
                     JournalEntry.deleted_at.is_(None),
                 )
                 .order_by(JournalEntry.created_at.asc(), JournalEntry.id.asc())
+                .execution_options(populate_existing=True)
             )
             res = await db.execute(stmt)
             entries = res.scalars().all()
@@ -178,22 +181,22 @@ class AISummaryService:
                 logger.info("No content for day %s. Skipping.", day_id)
                 return None
 
-            # Ensure hashes are set
-            hashes_modified = False
-            for e in valid_entries:
-                if not e.content_hash:
-                    e_text = (e.content_text or "").strip()
-                    e.content_hash = hashlib.sha256(e_text.encode("utf-8")).hexdigest()
-                    hashes_modified = True
-            if hashes_modified:
-                await db.flush()
-
             combined_hashes_text = "".join(
-                e.content_hash for e in valid_entries if e.content_hash
+                e.content_hash
+                or hashlib.sha256(
+                    (e.content_text or "").strip().encode("utf-8")
+                ).hexdigest()
+                for e in valid_entries
             )
             day_hash = hashlib.sha256(combined_hashes_text.encode("utf-8")).hexdigest()
-
-            if existing and existing.content_hash == day_hash:
+            existing = await summary_repo.get_latest(
+                user_id=user_id,
+                scope=scope,
+                kind=kind,
+                day_id=day_id,
+                content_hash=day_hash,
+            )
+            if existing:
                 return existing
 
             # Else generate...
@@ -248,14 +251,6 @@ class AISummaryService:
                     period_start=d_val.date,
                     period_end=d_val.date,
                 )
-                if not day_summary:
-                    summary_repo = SummaryRepository(db)
-                    day_summary = await summary_repo.get_latest(
-                        user_id=user_id,
-                        scope=SummaryScope.DAY,
-                        kind=SummaryKind.SUMMARY,
-                        day_id=d_val.id,
-                    )
                 if day_summary:
                     day_summaries.append((d_val.date, day_summary))
 
@@ -272,18 +267,19 @@ class AISummaryService:
 
             # Compute combined hash of day summaries
             combined_hashes = "".join(
-                s.content_hash for _, s in day_summaries if s.content_hash
+                f"{child_date.isoformat()}:{summary.content_hash}\n"
+                for child_date, summary in day_summaries
             )
             week_hash = hashlib.sha256(combined_hashes.encode("utf-8")).hexdigest()
 
-            summary_repo = SummaryRepository(db)
             existing = await summary_repo.get_latest(
                 user_id=user_id,
-                scope=SummaryScope.WEEK,
-                kind=SummaryKind.SUMMARY,
+                scope=scope,
+                kind=kind,
                 period_start=period_start,
+                content_hash=week_hash,
             )
-            if existing and existing.content_hash == week_hash:
+            if existing:
                 return existing
 
             # Else generate...
@@ -338,18 +334,19 @@ class AISummaryService:
 
             # Compute combined hash of week summaries
             combined_hashes = "".join(
-                s.content_hash for _, s in week_summaries if s.content_hash
+                f"{child_date.isoformat()}:{summary.content_hash}\n"
+                for child_date, summary in week_summaries
             )
             month_hash = hashlib.sha256(combined_hashes.encode("utf-8")).hexdigest()
 
-            summary_repo = SummaryRepository(db)
             existing = await summary_repo.get_latest(
                 user_id=user_id,
-                scope=SummaryScope.MONTH,
-                kind=SummaryKind.SUMMARY,
+                scope=scope,
+                kind=kind,
                 period_start=period_start,
+                content_hash=month_hash,
             )
-            if existing and existing.content_hash == month_hash:
+            if existing:
                 return existing
 
             # Else generate...
@@ -401,18 +398,19 @@ class AISummaryService:
 
             # Compute combined hash of month summaries
             combined_hashes = "".join(
-                s.content_hash for _, s in month_summaries if s.content_hash
+                f"{child_date.isoformat()}:{summary.content_hash}\n"
+                for child_date, summary in month_summaries
             )
             year_hash = hashlib.sha256(combined_hashes.encode("utf-8")).hexdigest()
 
-            summary_repo = SummaryRepository(db)
             existing = await summary_repo.get_latest(
                 user_id=user_id,
-                scope=SummaryScope.YEAR,
-                kind=SummaryKind.SUMMARY,
+                scope=scope,
+                kind=kind,
                 period_start=period_start,
+                content_hash=year_hash,
             )
-            if existing and existing.content_hash == year_hash:
+            if existing:
                 return existing
 
             # Else generate...
@@ -480,7 +478,6 @@ class AISummaryService:
                 mood_analysis_dict = output.mood_analysis
 
         # 7. Save the summary in the DB (append-only)
-        summary_repo = SummaryRepository(db)
         summary = await summary_repo.save(
             user_id=user_id,
             scope=scope,

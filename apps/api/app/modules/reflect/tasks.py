@@ -191,6 +191,9 @@ async def evaluate_reflect_entry(
     today_entry = None
     if reflect_entry:
         today_entry = await journal_repo.get_by_id(reflect_entry.journal_entry_id)
+        if today_entry is not None and today_entry.deleted_at is not None:
+            logger.info("Skipping generation for a deleted Reflect entry.")
+            return
 
     if today_entry and reflect_entry:
         # Check if significant new content warrants an update (>= 30 new words since last write)

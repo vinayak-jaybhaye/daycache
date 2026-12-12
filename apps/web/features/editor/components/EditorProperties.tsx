@@ -37,12 +37,21 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
   const [selectingMoodId, setSelectingMoodId] = useState<string | null>(null);
   const [moodIntensity, setMoodIntensity] = useState<number>(5);
 
-  const { summaries, getSummaryForEntry } = useAIStore();
+  const getSummaryForEntry = useAIStore((state) => state.getSummaryForEntry);
   const [isSummaryExpanded, setIsSummaryExpanded] = useState(false);
   const [isSummarizing, setIsSummarizing] = useState(false);
-  const summary = summaries[`entry-${entryId}`];
+  const [summaryResult, setSummaryResult] = useState<{
+    entryId: string;
+    text: string | null;
+    summary: Awaited<ReturnType<typeof getSummaryForEntry>>;
+  } | null>(null);
 
   const entry = entries[entryId];
+  const currentResult =
+    summaryResult?.entryId === entryId && summaryResult.text === entry?.content_text
+      ? summaryResult
+      : null;
+  const summary = currentResult?.summary;
 
   useEffect(() => {
     fetchTags();
@@ -126,13 +135,11 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
               return;
             }
             setIsSummaryExpanded(true);
-            if (!summary) {
-              setIsSummarizing(true);
-              try {
-                await getSummaryForEntry(entryId);
-              } catch (e) {
-                console.error(e);
-              }
+            setIsSummarizing(true);
+            try {
+              const summary = await getSummaryForEntry(entryId);
+              setSummaryResult({ entryId, text: entry.content_text, summary });
+            } finally {
               setIsSummarizing(false);
             }
           }}
@@ -172,7 +179,9 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
             </div>
           ) : (
             <div className="opacity-50">
-              Could not generate summary. Ensure the entry has enough content.
+              {currentResult
+                ? "Could not generate summary. Ensure the entry has enough content."
+                : "Reopen the summary to see the latest version."}
             </div>
           )}
         </div>

@@ -470,3 +470,95 @@ def test_summary_output_healing_keys() -> None:
     assert obj_b.highlights == []
     assert obj_b.challenges == []
     assert obj_b.themes == []
+
+
+@pytest.mark.asyncio
+async def test_trash_invalidates_overlapping_summaries_and_restore_reuses_cache(
+    async_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    from app.db.models.ai import Summary
+    from app.services.llm.provider import MockLLMProvider
+
+    email = f"summary-trash-{uuid4().hex}@example.com"
+    credentials = {"email": email, "password": "password123"}
+    registration = await async_client.post(
+        "/api/v1/auth/register", json={**credentials, "display_name": "Writer"}
+    )
+    assert registration.status_code == 201
+    login = await async_client.post(
+        "/api/v1/auth/login",
+        json={**credentials, "installation_id": "summary-trash", "platform": "web"},
+    )
+    assert login.status_code == 200
+    user_id = registration.json()["id"]
+
+    async def create_entry(date: str, body: str) -> str:
+        response = await async_client.post(
+            "/api/v1/entries", json={"date": date, "content": {"text": body}}
+        )
+        assert response.status_code == 201
+        return str(response.json()["id"])
+
+    entry_id = await create_entry("2024-12-31", "I hiked a mountain.")
+    await create_entry("2025-01-01", "I cooked breakfast.")
+    await create_entry("2024-10-01", "I read a book.")
+    base = "/api/v1/ai/summaries"
+    urls = {
+        f"entry/{entry_id}",
+        "day/2024-12-31",
+        "week/2024-12-30",
+        "month/2024/12",
+        "month/2025/1",
+        "year/2024",
+        "year/2025",
+    }
+    original = {}
+    for path in sorted(urls | {"day/2025-01-01", "month/2024/10"}):
+        response = await async_client.get(f"{base}/{path}")
+        assert response.status_code == 200
+        original[path] = response.json()["id"]
+
+    deleted = await async_client.delete(f"/api/v1/entries/{entry_id}")
+    assert deleted.status_code == 204
+    stale_ids = set(
+        await db_session.scalars(
+            select(Summary.id).where(Summary.user_id == user_id, Summary.is_stale)
+        )
+    )
+    assert {str(value) for value in stale_ids} == {original[path] for path in urls}
+    assert (await async_client.get(f"{base}/day/2024-12-31")).status_code == 422
+    assert (await async_client.get(f"{base}/entry/{entry_id}")).status_code == 404
+
+    rebuilt = await async_client.get(f"{base}/week/2024-12-30")
+    assert rebuilt.status_code == 200
+    assert rebuilt.json()["id"] != original["week/2024-12-30"]
+
+    entry = await db_session.get(JournalEntry, entry_id)
+    assert entry is not None
+    entry.deleted_at = None
+    await db_session.flush()
+
+    with patch.object(MockLLMProvider, "generate", new_callable=AsyncMock) as generate:
+        restored = await async_client.get(f"{base}/year/2025")
+        assert restored.status_code == 200
+        assert restored.json()["id"] == original["year/2025"]
+        generate.assert_not_called()
+
+    destination = await db_session.scalar(
+        select(Day).where(
+            Day.user_id == user_id, Day.date == datetime.date(2024, 10, 1)
+        )
+    )
+    assert destination is not None
+    entry.day_id = destination.id
+    await db_session.flush()
+
+    stale_after_move = set(
+        await db_session.scalars(
+            select(Summary.id).where(Summary.user_id == user_id, Summary.is_stale)
+        )
+    )
+    stale_ids_as_strings = {str(value) for value in stale_after_move}
+    assert original["month/2024/10"] in stale_ids_as_strings
+    assert original["year/2025"] in stale_ids_as_strings
+    assert (await async_client.get(f"{base}/day/2024-12-31")).status_code == 422

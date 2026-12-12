@@ -13,10 +13,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.db.enums import SummaryKind, SummaryScope
-from app.db.models.ai import Summary
-from app.db.models.journal import Day
+from app.db.enums import SummaryScope
+from app.db.models.journal import Day, JournalEntry
 from app.db.repositories.reflect import ReflectRepository
+from app.modules.ai.service import AISummaryService
 from app.services.llm import get_llm_provider
 
 if TYPE_CHECKING:
@@ -77,24 +77,37 @@ class ReflectService:
 
         # 5. Fetch diary context (last 7 days of summaries)
         start_date = today - timedelta(days=7)
-        summary_stmt = (
-            select(Summary.content, Summary.period_start)
+        recent_days = await self.db.execute(
+            select(Day.id, Day.date)
             .where(
-                Summary.user_id == str(user_id),
-                Summary.scope == SummaryScope.DAY,
-                Summary.kind == SummaryKind.SUMMARY,
-                Summary.day_id.in_(
-                    select(Day.id).where(
-                        Day.user_id == user_id,
-                        Day.date < today,
-                        Day.date >= start_date,
-                    )
-                ),
+                Day.user_id == user_id,
+                Day.date >= start_date,
+                Day.date < today,
+                select(JournalEntry.id)
+                .where(
+                    JournalEntry.day_id == Day.id,
+                    JournalEntry.deleted_at.is_(None),
+                )
+                .exists(),
             )
-            .order_by(Summary.period_start.desc())
+            .order_by(Day.date.desc())
         )
-        summary_res = await self.db.execute(summary_stmt)
-        day_summaries = summary_res.all()
+        day_summaries = []
+        for day_id, day_date in recent_days:
+            try:
+                async with self.db.begin_nested():
+                    summary = await AISummaryService.generate_summary(
+                        self.db,
+                        user_id=user_id,
+                        scope=SummaryScope.DAY,
+                        day_id=day_id,
+                        period_start=day_date,
+                        period_end=day_date,
+                    )
+                    if summary:
+                        day_summaries.append((summary.content, day_date))
+            except Exception:
+                logger.exception("Unable to load the daily summary for %s", day_date)
 
         # Define the SSE generator
         async def event_generator() -> AsyncIterator[str]:
