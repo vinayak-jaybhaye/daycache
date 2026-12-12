@@ -11,7 +11,7 @@ from app.db.models.ai import Embedding, JournalChunk, Summary
 from app.db.models.auth import Device, OAuthAccount, Session
 from app.db.models.collection import Collection, CollectionEntry
 from app.db.models.journal import Day, JournalEntry
-from app.db.models.media import JournalMedia, Media
+from app.db.models.media import JournalMedia, Media, MediaObjectDeletion
 from app.db.models.mood import EntryMood, Mood
 from app.db.models.recall import RecallMessage, RecallSession
 from app.db.models.reflect import ReflectEntry, ReflectMessage, ReflectSession
@@ -31,6 +31,7 @@ __all__ = [
     "JournalMedia",
     "JournalTag",
     "Media",
+    "MediaObjectDeletion",
     "Mood",
     "OAuthAccount",
     "RecallMessage",

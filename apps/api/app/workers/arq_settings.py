@@ -30,7 +30,11 @@ from app.modules.ai.tasks import (
 from app.modules.reflect.tasks import evaluate_reflect_entry
 from app.storage.factory import get_storage
 from app.workers.embedding import process_journal_entry_embeddings
-from app.workers.media import clean_stale_media, process_media
+from app.workers.media import (
+    clean_stale_media,
+    delete_queued_media_objects,
+    process_media,
+)
 
 
 async def startup(ctx: dict) -> None:  # type: ignore[type-arg]
@@ -74,6 +78,7 @@ class MediaWorkerSettings:
     functions: ClassVar = [process_media]
     queue_name = "media_processing_queue"
     cron_jobs: ClassVar = [
+        cron(delete_queued_media_objects, second=0, run_at_startup=True),
         cron(
             clean_stale_media,
             # Run every 10 minutes.

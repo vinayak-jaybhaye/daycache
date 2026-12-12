@@ -19,6 +19,12 @@ class MediaRepository(BaseRepository[Media]):
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session, Media)
 
+    async def get_by_id(self, id: UUID, *, for_update: bool = False) -> Media | None:
+        """Optionally lock the asset until a worker finishes writing its files."""
+        if for_update:
+            return await self._session.get(Media, id, with_for_update=True)
+        return await super().get_by_id(id)
+
     async def get_by_id_for_user(self, user_id: UUID, media_id: UUID) -> Media | None:
         """Fetch a media record belonging to a specific user.
 

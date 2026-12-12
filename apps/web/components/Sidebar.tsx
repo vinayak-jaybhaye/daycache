@@ -58,6 +58,7 @@ export const Sidebar = () => {
     { id: "reflect", href: "/reflect", icon: Feather, label: "Reflect" },
     { id: "recall", href: "/recall", icon: MessageCircle, label: "Recall" },
     { id: "search", href: "/search", icon: Search, label: "Search" },
+    { id: "trash", href: "/trash", icon: Trash2, label: "Trash" },
     { id: "settings", href: "/settings", icon: Settings, label: "Settings" },
   ];
 

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
+import { useRouter } from "next/navigation";
 import { Trash2, MoreVertical, Cloud, Loader2 } from "lucide-react";
 import { useJournalStore } from "@/store/useJournalStore";
 import { useUserStore } from "@/store/useUserStore";
@@ -40,7 +41,10 @@ function toMediaMetadata(m: MediaResponse): MediaMetadata {
 }
 
 export const EditorView = () => {
-  const { entries, activeEntryId, setActiveEntry, deleteEntry } = useJournalStore();
+  const { entries, activeEntryId, deleteEntry } = useJournalStore();
+  const router = useRouter();
+  const [trashError, setTrashError] = useState(false);
+  const [isMovingToTrash, setIsMovingToTrash] = useState(false);
   const { settings } = useUserStore();
 
   const entry = activeEntryId && activeEntryId !== "new" ? entries[activeEntryId] : null;
@@ -196,14 +200,18 @@ export const EditorView = () => {
     return () => window.removeEventListener("media-retry-upload", handleRetryEvent);
   }, [mediaUpload]);
 
-  // Delete handler
-  const handleDelete = useCallback(async () => {
-    if (!entry) return;
-    if (confirm("Are you sure you want to delete this entry?")) {
+  const moveToTrash = useCallback(async () => {
+    if (!entry || isMovingToTrash || !confirm("Move this entry to Trash?")) return;
+    setTrashError(false);
+    setIsMovingToTrash(true);
+    try {
       await deleteEntry(entry.id);
-      setActiveEntry(null);
+      router.replace("/trash");
+    } catch {
+      setTrashError(true);
+      setIsMovingToTrash(false);
     }
-  }, [entry, deleteEntry, setActiveEntry]);
+  }, [entry, isMovingToTrash, deleteEntry, router]);
 
   return (
     <motion.div
@@ -218,6 +226,11 @@ export const EditorView = () => {
 
       {/* Content */}
       <div className="mx-auto w-full max-w-3xl">
+        {trashError && (
+          <p role="alert" className="mb-4 text-sm text-red-600">
+            Could not move the entry to Trash. Please try again.
+          </p>
+        )}
         <div className="mb-8 flex flex-wrap items-center gap-2 font-sans text-xs tracking-widest text-[var(--text-muted)] uppercase sm:mb-12 sm:gap-4">
           <span className="flex items-center gap-2">
             {new Intl.DateTimeFormat("en-US", {
@@ -245,6 +258,8 @@ export const EditorView = () => {
             {entry && (
               <div className="relative" ref={menuRef}>
                 <button
+                  aria-label="Entry actions"
+                  aria-expanded={isMenuOpen}
                   onClick={() => setIsMenuOpen(!isMenuOpen)}
                   className={`flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-color)] transition-colors hover:bg-[var(--border-soft)] ${isMenuOpen ? "bg-[var(--border-soft)]" : ""}`}
                 >
@@ -276,11 +291,12 @@ export const EditorView = () => {
                     <button
                       onClick={() => {
                         setIsMenuOpen(false);
-                        handleDelete();
+                        void moveToTrash();
                       }}
+                      disabled={isMovingToTrash}
                       className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left font-serif text-sm text-red-500 normal-case transition-colors hover:bg-red-500/10 dark:text-red-400"
                     >
-                      <Trash2 size={16} /> Delete Entry
+                      <Trash2 size={16} /> Move to Trash
                     </button>
                   </div>
                 )}

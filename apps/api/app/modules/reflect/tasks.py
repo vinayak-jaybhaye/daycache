@@ -18,6 +18,7 @@ from app.db.repositories.collection import CollectionRepository
 from app.db.repositories.collection_entry import CollectionEntryRepository
 from app.db.repositories.journal import DayRepository, JournalRepository
 from app.db.repositories.reflect import ReflectRepository
+from app.db.repositories.summary import SummaryRepository
 from app.services.llm import get_llm_provider
 
 logger = logging.getLogger(__name__)
@@ -279,6 +280,7 @@ async def evaluate_reflect_entry(
     content_hash = hashlib.sha256(content_text.encode("utf-8")).hexdigest()
 
     try:
+        await SummaryRepository(db).lock_journal_inputs(user_id_uuid)
         if today_entry is None:
             # Create path
             # A. Resolve/create Day

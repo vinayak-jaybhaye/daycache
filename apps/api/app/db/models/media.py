@@ -129,3 +129,16 @@ class JournalMedia(Base):
     position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     __table_args__ = (Index("idx_journal_media_entry", "journal_entry_id"),)
+
+
+class MediaObjectDeletion(Base):
+    """Durable storage cleanup work committed alongside permanent deletion."""
+
+    __tablename__ = "media_object_deletions"
+
+    storage_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    not_before: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+    __table_args__ = (Index("idx_media_object_deletions_due", "not_before"),)

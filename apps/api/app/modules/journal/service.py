@@ -15,6 +15,7 @@ from app.db.models.journal import Day, JournalEntry
 from app.db.models.mood import EntryMood
 from app.db.models.tag import Tag
 from app.db.repositories.journal import DayRepository, JournalRepository
+from app.db.repositories.summary import SummaryRepository
 from app.exceptions import ConflictError, GoneError, NotFoundError, UnprocessableError
 from app.modules.journal.schemas import (
     DayResponse,
@@ -22,6 +23,8 @@ from app.modules.journal.schemas import (
     JournalEntryResponse,
     MoodResponse,
     PaginatedJournalEntriesResponse,
+    TrashedJournalEntriesResponse,
+    TrashedJournalEntry,
 )
 from app.modules.tags.schemas import TagInfo
 
@@ -425,6 +428,8 @@ class JournalService:
         Returns:
             The updated JournalEntryResponse, title_changed, and content_changed flags.
         """
+        if data.content is not None:
+            await SummaryRepository(db).lock_journal_inputs(user_id)
         day_repo = DayRepository(db)
 
         # 1. Fetch entry (with tags and moods pre-loaded)
@@ -584,44 +589,130 @@ class JournalService:
         )
 
     @staticmethod
-    async def delete_entry(
-        db: AsyncSession, storage: StorageBackend, user_id: UUID, entry_id: UUID
-    ) -> None:
-        """Soft delete a journal entry and delete its associated media files.
+    async def list_trashed_entries(
+        db: AsyncSession, user_id: UUID, limit: int, cursor: str | None
+    ) -> TrashedJournalEntriesResponse:
+        cursor_data = decode_cursor(cursor) if cursor is not None else None
+        if cursor_data is not None and cursor_data[1].utcoffset() is None:
+            raise UnprocessableError("Invalid or malformed pagination cursor.")
 
-        Args:
-            db: Database session.
-            storage: Storage backend.
-            user_id: The UUID of the user.
-            entry_id: The UUID of the entry.
-        """
-        entry_repo = JournalRepository(db)
-        day_repo = DayRepository(db)
-
-        entry = await entry_repo.get_by_id(entry_id)
-        if entry is None or entry.deleted_at is not None:
-            raise NotFoundError("Journal entry not found.")
-
-        # Check ownership
-        day = await day_repo.get_by_id(entry.day_id)
-        if day is None or day.user_id != user_id:
-            raise NotFoundError("Journal entry not found.")
-
-        # Delete all associated media files and records to prevent stale media
-        from app.db.models.media import JournalMedia
-        from app.modules.media.service import MediaService
-
-        stmt = select(JournalMedia).where(
-            JournalMedia.journal_entry_id == str(entry.id)
+        rows = await JournalRepository(db).list_trashed_entries(
+            user_id, limit, cursor_data
         )
-        res = await db.execute(stmt)
-        links = res.scalars().all()
-        for link in links:
-            await MediaService.delete_media_by_id(db, storage, UUID(str(link.media_id)))
+        items = [TrashedJournalEntry.model_validate(row) for row in rows[:limit]]
+        next_cursor = None
+        if len(rows) > limit:
+            last = items[-1]
+            next_cursor = encode_cursor(last.date, last.deleted_at, last.id)
+        return TrashedJournalEntriesResponse(items=items, next_cursor=next_cursor)
 
-        from datetime import UTC, datetime
+    @staticmethod
+    async def delete_entry(db: AsyncSession, user_id: UUID, entry_id: UUID) -> None:
+        """Move an entry to Trash, retaining its content and attachments."""
+        await SummaryRepository(db).lock_journal_inputs(user_id)
+        if not await JournalRepository(db).set_entry_deleted_at(
+            user_id, entry_id, datetime.now(UTC)
+        ):
+            raise NotFoundError("Journal entry not found.")
 
-        entry.deleted_at = datetime.now(UTC)
+    @staticmethod
+    async def restore_entry(db: AsyncSession, user_id: UUID, entry_id: UUID) -> None:
+        """Restore a trashed entry and its saved associations."""
+        await SummaryRepository(db).lock_journal_inputs(user_id)
+        if not await JournalRepository(db).set_entry_deleted_at(
+            user_id, entry_id, None
+        ):
+            raise NotFoundError("Trashed journal entry not found.")
+
+    @staticmethod
+    async def purge_entry(db: AsyncSession, user_id: UUID, entry_id: UUID) -> None:
+        """Permanently remove a trashed entry and queue cleanup of its private media."""
+        from sqlalchemy import or_
+
+        from app.db.models.media import JournalMedia, Media, MediaObjectDeletion
+        from app.db.models.user import User
+
+        summary_repo = SummaryRepository(db)
+        await summary_repo.lock_journal_inputs(user_id)
+
+        day = (
+            await db.execute(
+                select(Day.id, Day.date)
+                .join(JournalEntry, JournalEntry.day_id == Day.id)
+                .where(
+                    Day.user_id == user_id,
+                    JournalEntry.id == entry_id,
+                    JournalEntry.deleted_at.is_not(None),
+                )
+                .with_for_update(of=JournalEntry)
+            )
+        ).one_or_none()
+        if day is None:
+            raise NotFoundError("Trashed journal entry not found.")
+
+        # Include detached uploads allocated under this entry's storage prefix.
+        linked_media = select(JournalMedia.media_id).where(
+            JournalMedia.journal_entry_id == entry_id
+        )
+        media_ids = select(Media.id).where(
+            Media.user_id == user_id,
+            or_(
+                Media.id.in_(linked_media),
+                Media.storage_key.startswith(
+                    f"entries/{user_id}/{entry_id}/", autoescape=True
+                ),
+            ),
+        )
+        assets = (
+            await db.scalars(
+                select(Media)
+                .where(Media.id.in_(media_ids))
+                .order_by(Media.id)
+                .with_for_update()
+            )
+        ).all()
+
+        # Foreign key cascades remove chunks, embeddings, entry summaries, and links.
+        await JournalRepository(db).delete_trashed_entry(user_id, entry_id)
+        await summary_repo.delete_stale_for_day(user_id, day.id, day.date)
+
+        asset_ids = [media.id for media in assets]
+        if not asset_ids:
+            return
+
+        # A competing attachment or avatar update must finish before the lock
+        # above. Check references again after the deleted entry's links are gone.
+        still_linked = set(
+            await db.scalars(
+                select(JournalMedia.media_id)
+                .where(JournalMedia.media_id.in_(asset_ids))
+                .union(
+                    select(User.avatar_media_id).where(
+                        User.avatar_media_id.in_(asset_ids)
+                    )
+                )
+            )
+        )
+        now = datetime.now(UTC)
+        for media in assets:
+            if media.id in still_linked:
+                continue
+            # Previously issued presigned PUTs can outlive a database row.
+            # Wait for the upload window before deleting the original object.
+            db.add(
+                MediaObjectDeletion(
+                    storage_key=media.storage_key,
+                    not_before=max(now, media.upload_expires_at),
+                )
+            )
+            thumbnails = {media.thumbnail_key, f"thumbnails/{media.storage_key}"}
+            db.add_all(
+                MediaObjectDeletion(storage_key=key, not_before=now)
+                for key in thumbnails
+                if key and key != media.storage_key
+            )
+            await db.delete(media)
+
         await db.flush()
 
     @staticmethod
@@ -870,9 +961,12 @@ class JournalService:
     ) -> MediaUploadResponse:
         # 1. Verify entry exists and is owned by user
         day_repo = DayRepository(db)
-        entry_repo = JournalRepository(db)
-        entry = await entry_repo.get_by_id(entry_id)
-        if entry is None or entry.deleted_at is not None:
+        entry = await db.scalar(
+            select(JournalEntry)
+            .where(JournalEntry.id == entry_id, JournalEntry.deleted_at.is_(None))
+            .with_for_update()
+        )
+        if entry is None:
             raise NotFoundError("Journal entry not found.")
         day = await day_repo.get_by_id(entry.day_id)
         if day is None or day.user_id != user_id:
@@ -942,7 +1036,7 @@ class JournalService:
     ) -> JournalEntryResponse:
         # 1. Verify entry ownership
         entry_repo = JournalRepository(db)
-        entry = await entry_repo.get_entry_by_id(entry_id, user_id)
+        entry = await entry_repo.get_entry_by_id(entry_id, user_id, for_update=True)
         if entry is None:
             raise NotFoundError("Journal entry not found.")
 

@@ -7,7 +7,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import RowMapping, delete, func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -167,14 +167,78 @@ class JournalRepository(BaseRepository[JournalEntry]):
 
         return items, total
 
+    async def list_trashed_entries(
+        self,
+        user_id: UUID,
+        limit: int,
+        cursor: tuple[date, datetime, UUID] | None,
+    ) -> Sequence[RowMapping]:
+        stmt = (
+            select(
+                JournalEntry.id,
+                Day.date,
+                JournalEntry.title,
+                func.left(JournalEntry.content_text, 280).label("preview"),
+                JournalEntry.deleted_at,
+            )
+            .join(Day, JournalEntry.day_id == Day.id)
+            .where(Day.user_id == user_id, JournalEntry.deleted_at.is_not(None))
+        )
+        if cursor is not None:
+            entry_date, deleted_at, entry_id = cursor
+            stmt = stmt.where(
+                tuple_(JournalEntry.deleted_at, Day.date, JournalEntry.id)
+                < (deleted_at, entry_date, entry_id)
+            )
+        stmt = stmt.order_by(
+            JournalEntry.deleted_at.desc(), Day.date.desc(), JournalEntry.id.desc()
+        ).limit(limit + 1)
+        result = await self._session.execute(stmt)
+        return result.mappings().all()
+
+    async def set_entry_deleted_at(
+        self, user_id: UUID, entry_id: UUID, deleted_at: datetime | None
+    ) -> bool:
+        """Change the trash state atomically for an entry owned by this user."""
+        previous_state = (
+            JournalEntry.deleted_at.is_not(None)
+            if deleted_at is None
+            else JournalEntry.deleted_at.is_(None)
+        )
+        stmt = (
+            update(JournalEntry)
+            .where(
+                JournalEntry.id == entry_id,
+                JournalEntry.day_id.in_(select(Day.id).where(Day.user_id == user_id)),
+                previous_state,
+            )
+            .values(deleted_at=deleted_at, version=JournalEntry.version + 1)
+            .returning(JournalEntry.id)
+        )
+        return await self._session.scalar(stmt) is not None
+
+    async def delete_trashed_entry(self, user_id: UUID, entry_id: UUID) -> UUID | None:
+        """Delete only a trashed entry owned by this user, returning its day ID."""
+        stmt = (
+            delete(JournalEntry)
+            .where(
+                JournalEntry.id == entry_id,
+                JournalEntry.day_id.in_(select(Day.id).where(Day.user_id == user_id)),
+                JournalEntry.deleted_at.is_not(None),
+            )
+            .returning(JournalEntry.day_id)
+        )
+        return await self._session.scalar(stmt)
+
     async def get_entry_by_id(
-        self, entry_id: UUID, user_id: UUID
+        self, entry_id: UUID, user_id: UUID, *, for_update: bool = False
     ) -> JournalEntry | None:
         """Fetch a single journal entry by ID with tags and moods eager-loaded.
 
         Args:
             entry_id: The UUID of the JournalEntry.
             user_id: The UUID of the owning user.
+            for_update: Lock the entry while changing its attachments.
 
         Returns:
             The entry instance with relationships populated, or None if not found.
@@ -193,6 +257,8 @@ class JournalRepository(BaseRepository[JournalEntry]):
                 JournalEntry.deleted_at.is_(None),
             )
         )
+        if for_update:
+            stmt = stmt.with_for_update(of=JournalEntry)
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 

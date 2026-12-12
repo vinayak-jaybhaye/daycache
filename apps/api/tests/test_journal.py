@@ -440,6 +440,42 @@ async def test_journal_owner_permissions_isolation(
         day_a_res = await async_client.get("/api/v1/days/2026-07-03")
         assert day_a_res.json()["location"] is None
 
+        # Trashed entries are private, including the restore operation.
+        assert (
+            await async_client.delete(f"/api/v1/entries/{entry_id}")
+        ).status_code == 204
+        trash = await client_b.get("/api/v1/entries/trash")
+        assert trash.json() == {"items": [], "next_cursor": None}
+        assert (
+            await client_b.post(f"/api/v1/entries/{entry_id}/restore")
+        ).status_code == 404
+
+        assert (
+            await client_b.delete(f"/api/v1/entries/{entry_id}/permanent")
+        ).status_code == 404
+
+        # The owner can page through Trash and restore an entry from the first
+        # page without skipping the next page.
+        other = await async_client.post(
+            "/api/v1/entries", json={"date": "2026-07-04", "title": "Another entry"}
+        )
+        other_id = other.json()["id"]
+        assert (
+            await async_client.delete(f"/api/v1/entries/{other_id}")
+        ).status_code == 204
+        page = (
+            await async_client.get("/api/v1/entries/trash", params={"limit": 1})
+        ).json()
+        assert [item["id"] for item in page["items"]] == [other_id]
+        assert (
+            await async_client.post(f"/api/v1/entries/{other_id}/restore")
+        ).status_code == 204
+        next_page = await async_client.get(
+            "/api/v1/entries/trash", params={"limit": 1, "cursor": page["next_cursor"]}
+        )
+        assert [item["id"] for item in next_page.json()["items"]] == [entry_id]
+        assert next_page.json()["next_cursor"] is None
+
 
 @pytest.mark.asyncio
 async def test_journal_entry_tag_association(

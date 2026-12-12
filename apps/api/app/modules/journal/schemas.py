@@ -167,6 +167,19 @@ class PaginatedJournalEntriesResponse(BaseModel):
     next_cursor: str | None = None
 
 
+class TrashedJournalEntry(BaseModel):
+    id: UUID
+    date: date_type
+    title: str | None
+    preview: str | None
+    deleted_at: datetime
+
+
+class TrashedJournalEntriesResponse(BaseModel):
+    items: list[TrashedJournalEntry]
+    next_cursor: str | None = None
+
+
 class LinkTagRequest(BaseModel):
     """Request schema for associating a tag with an entry."""
 

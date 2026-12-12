@@ -231,7 +231,7 @@ async def test_journal_entry_media_upload_flow(
 
 
 @pytest.mark.asyncio
-async def test_journal_entry_deletion_cleans_media(
+async def test_trashed_entry_retains_media_after_restore(
     async_client: AsyncClient,
     auth_headers: dict[str, str],
     storage: InMemoryStorage,
@@ -272,8 +272,189 @@ async def test_journal_entry_deletion_cleans_media(
     )
     assert delete_resp.status_code == 204
 
-    # Verify all media records and files are deleted to prevent stale media
-    db_media_deleted = await db_session.get(Media, uuid.UUID(media_id))
-    assert db_media_deleted is None
+    assert await storage.object_exists(db_media.storage_key)
+    hidden = await async_client.get(f"/api/v1/entries/{entry_id}", headers=auth_headers)
+    assert hidden.status_code == 404
 
-    assert await storage.object_exists(db_media.storage_key) is False
+    trash = await async_client.get("/api/v1/entries/trash", headers=auth_headers)
+    assert trash.status_code == 200
+    assert [item["id"] for item in trash.json()["items"]] == [entry_id]
+
+    restore = await async_client.post(
+        f"/api/v1/entries/{entry_id}/restore", headers=auth_headers
+    )
+    assert restore.status_code == 204
+    restored = await async_client.get(
+        f"/api/v1/entries/{entry_id}", headers=auth_headers
+    )
+    assert restored.status_code == 200
+    restored_data = restored.json()
+    assert restored_data["content"] == entry["content"]
+    assert restored_data["version"] == entry["version"] + 2
+    assert [asset["id"] for asset in restored_data["media"]] == [media_id]
+    assert await storage.object_exists(db_media.storage_key)
+    empty_trash = await async_client.get("/api/v1/entries/trash", headers=auth_headers)
+    assert empty_trash.json() == {"items": [], "next_cursor": None}
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_removes_private_media_and_derived_data(
+    async_client: AsyncClient,
+    auth_headers: dict[str, str],
+    storage: InMemoryStorage,
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy import select, update
+
+    from app.db.enums import SummaryScope
+    from app.db.models import Day, Embedding, JournalChunk, JournalEntry, Summary
+    from app.db.models.media import MediaObjectDeletion
+    from app.workers.media import delete_queued_media_objects
+
+    entry = await _create_entry(async_client, auth_headers)
+    survivor = await _create_entry(async_client, auth_headers)
+    entry_id = entry["id"]
+    endpoint = f"/api/v1/entries/{entry_id}"
+    assert (
+        await async_client.delete(f"{endpoint}/permanent", headers=auth_headers)
+    ).status_code == 404
+
+    async def upload(attach: bool = True) -> Media:
+        response = await async_client.post(
+            f"{endpoint}/media/upload",
+            json={
+                "mime_type": "image/jpeg",
+                "size": 4,
+                "media_type": "image",
+                "filename": "photo.jpg",
+            },
+            headers=auth_headers,
+        )
+        assert response.status_code == 201, response.text
+        media = await db_session.get(Media, uuid.UUID(response.json()["media_id"]))
+        assert media is not None
+        await storage.upload(media.storage_key, b"jpeg", "image/jpeg")
+        if attach:
+            confirmed = await async_client.post(
+                f"{endpoint}/media/{media.id}/confirm", headers=auth_headers
+            )
+            assert confirmed.status_code == 200
+        return media
+
+    private, shared, detached = (
+        await upload(),
+        await upload(),
+        await upload(attach=False),
+    )
+    private.thumbnail_key = f"thumbnails/{private.storage_key}"
+    await storage.upload(private.thumbnail_key, b"thumb", "image/jpeg")
+    private.upload_expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await db_session.flush()
+    added_link = await async_client.patch(
+        f"/api/v1/entries/{survivor['id']}",
+        json={"version": survivor["version"], "media_ids": [str(shared.id)]},
+        headers=auth_headers,
+    )
+    assert added_link.status_code == 200, added_link.text
+
+    day = await db_session.get(Day, uuid.UUID(entry["day_id"]))
+    assert day is not None
+    chunk = JournalChunk(
+        journal_entry_id=entry_id,
+        chunk_index=0,
+        content="Hello",
+        content_hash="test",
+        token_count=1,
+        character_count=5,
+    )
+    embedding = Embedding(
+        chunk=chunk,
+        user_id=str(day.user_id),
+        provider="mock",
+        model="test",
+        embedding=[0.1] * 768,
+    )
+    entry_summary = Summary(
+        user_id=str(day.user_id),
+        scope=SummaryScope.ENTRY,
+        journal_entry_id=entry_id,
+        content="Entry summary",
+        provider="mock",
+        model="test",
+    )
+    stale_day_summary = Summary(
+        user_id=str(day.user_id),
+        scope=SummaryScope.DAY,
+        day_id=str(day.id),
+        content="Daily summary",
+        provider="mock",
+        model="test",
+    )
+    db_session.add_all([embedding, entry_summary, stale_day_summary])
+    await db_session.flush()
+    private_id, detached_id, shared_id = private.id, detached.id, shared.id
+    original_key, thumbnail_key, detached_key = (
+        private.storage_key,
+        private.thumbnail_key,
+        detached.storage_key,
+    )
+    assert thumbnail_key is not None
+    shared_key = shared.storage_key
+    chunk_id, embedding_id = chunk.id, embedding.id
+    entry_summary_id, daily_summary_id = entry_summary.id, stale_day_summary.id
+
+    assert (
+        await async_client.delete(endpoint, headers=auth_headers)
+    ).status_code == 204
+    purge = await async_client.delete(f"{endpoint}/permanent", headers=auth_headers)
+    assert purge.status_code == 204, purge.text
+    assert (
+        await async_client.post(f"{endpoint}/restore", headers=auth_headers)
+    ).status_code == 404
+    db_session.expire_all()
+    assert await db_session.get(JournalEntry, uuid.UUID(entry_id)) is None
+    assert await db_session.get(JournalChunk, chunk_id) is None
+    assert await db_session.get(Embedding, embedding_id) is None
+    assert await db_session.get(Summary, entry_summary_id) is None
+    assert await db_session.get(Summary, daily_summary_id) is None
+    assert await db_session.get(Media, private_id) is None
+    assert await db_session.get(Media, detached_id) is None
+    assert await db_session.get(Media, shared_id) is not None
+    surviving = await async_client.get(
+        f"/api/v1/entries/{survivor['id']}", headers=auth_headers
+    )
+    assert [item["id"] for item in surviving.json()["media"]] == [str(shared_id)]
+
+    # Storage removal retries without losing the queued key after a transient failure.
+    delete_object = storage.delete
+
+    async def flaky_delete(key: str) -> None:
+        if key == original_key:
+            raise OSError("Storage unavailable")
+        await delete_object(key)
+
+    context = {"db": db_session, "storage": storage}
+    with (
+        patch.object(db_session, "commit", new_callable=AsyncMock),
+        patch.object(storage, "delete", flaky_delete),
+    ):
+        await delete_queued_media_objects(context)
+    await db_session.flush()
+    assert not await storage.object_exists(thumbnail_key)
+    assert await storage.object_exists(original_key)
+    assert await storage.object_exists(detached_key)  # upload URL still valid
+    assert await db_session.get(MediaObjectDeletion, original_key) is not None
+
+    await db_session.execute(
+        update(MediaObjectDeletion).values(not_before=datetime.now(UTC))
+    )
+    with patch.object(db_session, "commit", new_callable=AsyncMock):
+        await delete_queued_media_objects(context)
+    await db_session.flush()
+    assert not await storage.object_exists(original_key)
+    assert not await storage.object_exists(detached_key)
+    assert await storage.object_exists(shared_key)
+    assert not (await db_session.scalars(select(MediaObjectDeletion))).all()

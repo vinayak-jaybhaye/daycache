@@ -99,6 +99,19 @@ export interface EntryListResponse {
   next_cursor?: string | null;
 }
 
+export interface TrashedEntry {
+  id: string;
+  date: string;
+  title: string | null;
+  preview: string | null;
+  deleted_at: string;
+}
+
+export interface TrashedEntriesResponse {
+  items: TrashedEntry[];
+  next_cursor: string | null;
+}
+
 // Type aliases for backward compatibility with existing code
 export type JournalEntryResponse = EntryResponse;
 export type DayResponse = {
@@ -152,6 +165,19 @@ export const entriesApi = {
    */
   delete: async (id: string): Promise<void> => {
     await api.delete(`/api/v1/entries/${id}`);
+  },
+
+  listTrashed: async (cursor?: string, signal?: AbortSignal): Promise<TrashedEntriesResponse> => {
+    const response = await api.get("/api/v1/entries/trash", { params: { cursor }, signal });
+    return response.data;
+  },
+
+  restore: async (id: string): Promise<void> => {
+    await api.post(`/api/v1/entries/${id}/restore`);
+  },
+
+  deletePermanently: async (id: string): Promise<void> => {
+    await api.delete(`/api/v1/entries/${id}/permanent`);
   },
 
   /**

@@ -1,6 +1,6 @@
 """Media background tasks.
 
-Contains two ARQ task functions:
+Contains ARQ tasks for processing, expiration, and permanent removal.
 
 ``process_media``
     Processes a confirmed media upload — extracts metadata, generates a
@@ -15,13 +15,16 @@ Contains two ARQ task functions:
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.enums import MediaProcessingStatus, MediaType, MediaUploadStatus
+from app.db.models.media import MediaObjectDeletion
 from app.db.repositories.media import MediaRepository
 from app.storage.base import StorageBackend
 
@@ -62,7 +65,7 @@ async def process_media(ctx: dict[str, Any], media_id: str) -> None:
     storage: StorageBackend = ctx["storage"]
     repo = MediaRepository(db)
 
-    media = await repo.get_by_id(UUID(media_id))
+    media = await repo.get_by_id(UUID(media_id), for_update=True)
 
     # Guard 1 — record missing or already done.
     if media is None or media.processing_status == MediaProcessingStatus.COMPLETED:
@@ -130,6 +133,32 @@ async def process_media(ctx: dict[str, Any], media_id: str) -> None:
         raise  # Re-raise so ARQ retries the job.
 
 
+async def delete_queued_media_objects(ctx: dict[str, Any]) -> None:
+    """Delete storage objects recorded by permanent journal deletion."""
+    db: AsyncSession = ctx["db"]
+    storage: StorageBackend = ctx["storage"]
+    now = datetime.now(UTC)
+    result = await db.scalars(
+        select(MediaObjectDeletion)
+        .where(MediaObjectDeletion.not_before <= now)
+        .order_by(MediaObjectDeletion.not_before)
+        .limit(100)
+        .with_for_update(skip_locked=True)
+    )
+    for pending in result:
+        try:
+            with suppress(FileNotFoundError):
+                await storage.delete(pending.storage_key)
+        except Exception:
+            logger.exception(
+                "Failed to delete queued media object %s", pending.storage_key
+            )
+            pending.not_before = now + timedelta(minutes=1)
+        else:
+            await db.delete(pending)
+    await db.commit()
+
+
 async def clean_stale_media(ctx: dict[str, Any]) -> None:
     """Delete expired PENDING upload records and mark stuck processing jobs as FAILED.
 
@@ -139,8 +168,6 @@ async def clean_stale_media(ctx: dict[str, Any]) -> None:
         ctx: ARQ context — must contain ``db`` (AsyncSession) and
              ``storage`` (StorageBackend).
     """
-    from datetime import timedelta
-
     db: AsyncSession = ctx["db"]
     storage: StorageBackend = ctx["storage"]
     repo = MediaRepository(db)

@@ -21,6 +21,7 @@ from app.modules.journal.schemas import (
     LinkTagRequest,
     MoodResponse,
     PaginatedJournalEntriesResponse,
+    TrashedJournalEntriesResponse,
 )
 from app.modules.journal.service import JournalService
 from app.modules.media.schemas import (
@@ -104,6 +105,17 @@ async def list_entries(
     )
 
 
+@entries_router.get("/trash", response_model=TrashedJournalEntriesResponse)
+async def list_trashed_entries(
+    limit: int = Query(20, ge=1, le=100),
+    cursor: str | None = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> TrashedJournalEntriesResponse:
+    """List the authenticated user's trashed journal entries."""
+    return await JournalService.list_trashed_entries(db, current_user.id, limit, cursor)
+
+
 @entries_router.get(
     "/{id}",
     response_model=JournalEntryResponse,
@@ -158,10 +170,29 @@ async def delete_entry(
     id: UUID,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-    storage: StorageBackend = Depends(get_storage),
 ) -> None:
-    """Soft delete a journal entry by ID."""
-    await JournalService.delete_entry(db, storage, current_user.id, id)
+    """Move a journal entry to Trash."""
+    await JournalService.delete_entry(db, current_user.id, id)
+
+
+@entries_router.post("/{id}/restore", status_code=status.HTTP_204_NO_CONTENT)
+async def restore_entry(
+    id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Move a trashed journal entry back into the journal."""
+    await JournalService.restore_entry(db, current_user.id, id)
+
+
+@entries_router.delete("/{id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+async def purge_entry(
+    id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Permanently delete an entry from Trash and schedule storage cleanup."""
+    await JournalService.purge_entry(db, current_user.id, id)
 
 
 @entries_router.post(

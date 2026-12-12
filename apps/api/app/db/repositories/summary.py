@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, delete, func, or_, select
 
 from app.db.enums import SummaryKind, SummaryScope
 from app.db.models.ai import Summary
@@ -29,6 +29,29 @@ class SummaryRepository(BaseRepository[Summary]):
                 func.pg_advisory_xact_lock(
                     func.hashtextextended(f"daycache:summaries:{user_id}", 0)
                 )
+            )
+        )
+
+    async def delete_stale_for_day(
+        self, user_id: UUID, day_id: UUID, day: date
+    ) -> None:
+        """Remove stale versions that may still contain the purged entry."""
+        week_start = day - timedelta(days=day.weekday())
+        week_end = week_start + timedelta(days=6)
+        await self._session.execute(
+            delete(Summary).where(
+                Summary.user_id == user_id,
+                Summary.is_stale,
+                or_(
+                    Summary.day_id == day_id,
+                    and_(
+                        Summary.scope.in_(
+                            (SummaryScope.WEEK, SummaryScope.MONTH, SummaryScope.YEAR)
+                        ),
+                        Summary.period_start <= week_end,
+                        Summary.period_end >= week_start,
+                    ),
+                ),
             )
         )
 
