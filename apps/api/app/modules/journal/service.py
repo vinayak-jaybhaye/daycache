@@ -28,7 +28,6 @@ from app.modules.tags.schemas import TagInfo
 if TYPE_CHECKING:
     from datetime import date
 
-    from arq.connections import ArqRedis
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from app.core.config import Settings
@@ -463,8 +462,8 @@ class JournalService:
 
         if data.content is not None:
             content_text = extract_text_from_rich_content(data.content)
+            entry.content = data.content
             if content_text != entry.content_text:
-                entry.content = data.content
                 entry.content_text = content_text
                 import hashlib
 
@@ -499,23 +498,12 @@ class JournalService:
         if data.media_ids is not None:
             from app.db.enums import MediaUploadStatus
             from app.db.models.media import JournalMedia, Media
-            from app.modules.media.service import MediaService
 
-            # Fetch current links
+            # Reconcile links only. Undo and other entries can still reference the asset.
             link_stmt = select(JournalMedia).where(
                 JournalMedia.journal_entry_id == str(entry.id)
             )
-            link_res = await db.execute(link_stmt)
-            current_links = link_res.scalars().all()
-            current_media_ids = {
-                UUID(str(link_obj.media_id)) for link_obj in current_links
-            }
-
-            # Find removed media IDs (stale media prevention)
-            new_media_ids = set(data.media_ids)
-            removed_media_ids = current_media_ids - new_media_ids
-            for removed_id in removed_media_ids:
-                await MediaService.delete_media_by_id(db, storage, removed_id)
+            current_links = (await db.execute(link_stmt)).scalars().all()
 
             # Clear existing links
             for link in current_links:
@@ -563,18 +551,8 @@ class JournalService:
             db, storage, settings, entry.id
         )
 
-        # Query generated columns directly to avoid expiring loaded relations
-        res = await db.execute(
-            select(
-                JournalEntry.updated_at,
-                JournalEntry.search_vector,
-                JournalEntry.version,
-            ).where(JournalEntry.id == entry.id)
-        )
-        updated_at, search_vector, version = res.one()
-        entry.updated_at = updated_at
-        entry.search_vector = search_vector
-        entry.version = version
+        # Read server-generated fields without marking the entry dirty again.
+        await db.refresh(entry, attribute_names=["updated_at", "version"])
 
         return (
             JournalEntryResponse(
@@ -957,7 +935,6 @@ class JournalService:
     async def confirm_media_upload(
         db: AsyncSession,
         storage: StorageBackend,
-        arq_pool: ArqRedis,
         settings: Settings,
         user_id: UUID,
         entry_id: UUID,
@@ -997,13 +974,6 @@ class JournalService:
             media.upload_status = MediaUploadStatus.UPLOADED
             media.processing_status = MediaProcessingStatus.PENDING
             await db.flush()
-
-            await arq_pool.enqueue_job(
-                "process_media",
-                str(media.id),
-                _job_id=str(media.id),
-                _queue_name="media_processing_queue",
-            )
 
         # 3. Check if link already exists
         link_stmt = select(JournalMedia).where(

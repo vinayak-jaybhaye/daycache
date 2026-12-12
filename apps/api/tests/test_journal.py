@@ -109,6 +109,33 @@ async def test_journal_entry_crud_and_parsing(
     assert len(updated_data["tags"]) == 0
     assert updated_data["version"] == 2
 
+    # A formatting-only change must survive a separate read.
+    formatted_content = {
+        "type": "doc",
+        "content": [
+            {
+                "type": "heading",
+                "attrs": {"level": 2},
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Shortened text.",
+                        "marks": [{"type": "bold"}],
+                    }
+                ],
+            }
+        ],
+    }
+    formatted = await async_client.patch(
+        f"/api/v1/entries/{entry_id}",
+        json={"version": updated_data["version"], "content": formatted_content},
+    )
+    assert formatted.status_code == 200
+    reopened = (await async_client.get(f"/api/v1/entries/{entry_id}")).json()
+    assert reopened["content"] == formatted_content
+    assert reopened["content_text"] == updated_data["content_text"]
+    assert reopened["version"] == updated_data["version"] + 1
+
     # 6. Delete Entry (Soft Delete)
     del_res = await async_client.delete(f"/api/v1/entries/{entry_id}")
     assert del_res.status_code == 204

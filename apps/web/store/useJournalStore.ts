@@ -6,6 +6,7 @@ import {
   type MoodResponse,
   type MediaUploadResponse,
 } from "@/lib/api/entries";
+import equal from "fast-deep-equal";
 import { isAxiosError } from "axios";
 
 export interface JournalFilter {
@@ -52,8 +53,10 @@ interface JournalState {
   ) => Promise<MediaUploadResponse>;
   confirmMediaUpload: (entryId: string, mediaId: string) => Promise<void>;
   removeMedia: (entryId: string, mediaId: string) => Promise<void>;
-  ensureEntry: () => Promise<string>;
+  ensureEntry: (data?: Partial<JournalEntryResponse>) => Promise<string>;
 }
+
+let creatingEntry: Promise<JournalEntryResponse> | null = null;
 
 export const useJournalStore = create<JournalState>((set, get) => ({
   entries: {},
@@ -192,13 +195,17 @@ export const useJournalStore = create<JournalState>((set, get) => ({
         }));
       } catch (err: unknown) {
         if (isAxiosError(err) && err.response?.status === 409) {
-          // Version conflict, fetch latest and apply our local edits on top of it.
-          // For now, let's just fetch the latest entry and override to avoid data corruption
-          console.warn("Version conflict (409), refreshing entry from server");
+          // Indexing also increments the row version. Retry only if the
+          // fields this patch would overwrite still match our starting point.
           const latest = await entriesApi.get(id);
-          set((state) => ({
-            entries: { ...state.entries, [id]: latest },
-          }));
+          if (
+            !entry ||
+            latest.title !== entry.title ||
+            !equal(latest.content, entry.content) ||
+            (data.is_favorite !== undefined && latest.is_favorite !== entry.is_favorite)
+          ) {
+            throw err;
+          }
 
           // Re-try the patch with the new version
           const retryPayload = {
@@ -287,14 +294,12 @@ export const useJournalStore = create<JournalState>((set, get) => ({
     set((state) => ({ entries: { ...state.entries, [entryId]: updated } }));
   },
 
-  ensureEntry: async () => {
+  ensureEntry: async (data = {}) => {
     const { activeEntryId, createEntry } = get();
     if (activeEntryId && activeEntryId !== "new") return activeEntryId;
-    const entry = await createEntry({
-      title: "",
-      content: {},
-      date: new Date().toISOString().split("T")[0],
+    creatingEntry ??= createEntry(data).finally(() => {
+      creatingEntry = null;
     });
-    return entry.id;
+    return (await creatingEntry).id;
   },
 }));

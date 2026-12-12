@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { Trash2, Smile, MoreVertical, Cloud, Loader2 } from "lucide-react";
+import { Trash2, MoreVertical, Cloud, Loader2 } from "lucide-react";
 import { useJournalStore } from "@/store/useJournalStore";
 import { useUserStore } from "@/store/useUserStore";
 import { EditorContent } from "@tiptap/react";
@@ -15,7 +15,7 @@ import { useMediaUpload } from "./hooks/useMediaUpload";
 import { useAutoSave } from "./hooks/useAutoSave";
 import { useEditorCore } from "./hooks/useEditorCore";
 import { useEditorShortcuts } from "./hooks/useEditorShortcuts";
-import { EditorService } from "./services/editorService";
+import { normalizeEditorContent } from "./utils/content";
 import { useOnClickOutside } from "@/hooks/useOnClickOutside";
 
 /**
@@ -67,6 +67,9 @@ export const EditorView = () => {
 
   useEffect(() => {
     mediaCacheRef.current.clear();
+  }, [activeEntryId]);
+
+  useEffect(() => {
     for (const m of entry?.media ?? []) {
       mediaCacheRef.current.set(m.id, toMediaMetadata(m));
     }
@@ -139,7 +142,7 @@ export const EditorView = () => {
 
   // Register keyboard shortcuts
   useEditorShortcuts(editor, {
-    enableMarkdownShortcuts: true,
+    enableMarkdownShortcuts: false,
     enableCommandShortcuts: true,
     onImageUploadShortcut: () => mediaUploadRef.current?.triggerFilePicker(),
   });
@@ -150,43 +153,36 @@ export const EditorView = () => {
     mediaUploadRef.current = mediaUpload;
   }, [mediaUpload]);
 
-  // Sync content when entry changes
+  // Hydrate on navigation or first load. Acknowledging a save must preserve
+  // the live selection, upload placeholders, and edits made since the request.
+  const loadedId = useRef<string | null>(null);
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTitle(entry?.title || "");
-
-    if (editor && !editor.isDestroyed) {
-      let newContent: string | Record<string, unknown> = "";
-      try {
-        if (typeof entry?.content === "string") {
-          newContent = JSON.parse(entry.content);
-        } else if (entry?.content) {
-          newContent = entry.content;
-        }
-      } catch {
-        newContent = "";
-      }
-
-      const newText = entry?.content_text || "";
-      const currentJSON = editor.getJSON();
-
-      if (JSON.stringify(currentJSON) !== JSON.stringify(newContent)) {
-        const isValidDoc =
-          newContent &&
-          typeof newContent === "object" &&
-          (newContent as Record<string, unknown>).type === "doc";
-        const contentToSet = isValidDoc
-          ? newContent
-          : (newContent as { text?: string })?.text || newText || "";
-        setTimeout(() => {
-          EditorService.setContent(editor, contentToSet);
-        }, 0);
-      }
+    if (!editor || !activeEntryId || (!entry && activeEntryId !== "new")) return;
+    const previous = loadedId.current;
+    if (previous === activeEntryId) return;
+    if (previous === "new" && entry && location.pathname === "/journal/new") {
+      loadedId.current = activeEntryId;
+      window.history.replaceState(null, "", `/journal/${entry.id}`);
+      return;
     }
-  }, [entry?.id, entry?.title, entry?.content, entry?.content_text, editor]);
+    // Tiptap mounts React image views synchronously. Load the document after
+    // React's commit, and discard the load if the entry or editor changes.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || editor.isDestroyed) return;
+      loadedId.current = activeEntryId;
+      setTitle(entry?.title || "");
+      editor.commands.setContent(normalizeEditorContent(entry?.content, entry?.content_text), {
+        emitUpdate: false,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeEntryId, entry, editor]);
 
   // Auto-save
-  const { isSaving } = useAutoSave(editor, title, activeEntryId);
+  const { isSaving, saveFailed } = useAutoSave(editor, title, activeEntryId);
 
   // Listen for retry events from MediaImageView
   useEffect(() => {
@@ -211,10 +207,10 @@ export const EditorView = () => {
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 40 }}
+      initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 20 }}
-      transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
+      transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
       className="hide-scrollbar absolute inset-0 z-50 min-h-screen w-full overflow-y-auto bg-[var(--bg-color)] px-4 pt-20 pb-24 sm:px-6 sm:pt-24 sm:pb-32 md:px-12"
     >
       {/* Header */}
@@ -230,20 +226,16 @@ export const EditorView = () => {
               year: "numeric",
             }).format(entryDate)}
           </span>
-          {/* TODO: Add location */}
-          {/* <span className="flex items-center gap-2">
-            <MapPin size={14} /> {entry?.location || "Current Location"}
-          </span> */}
-          <span className="flex items-center gap-2">
-            <Smile size={14} /> Reflective
-          </span>
-
           <div className="flex flex-1 items-center justify-end gap-1">
             <div
-              className="flex h-8 w-8 items-center justify-center text-[var(--text-muted)]"
-              title={isSaving ? "Saving..." : "Saved to Cloud"}
+              className="flex h-8 min-w-8 items-center justify-center text-[var(--text-muted)]"
+              title={saveFailed ? "Save failed" : isSaving ? "Saving…" : "Saved"}
             >
-              {isSaving ? (
+              {saveFailed ? (
+                <span role="alert" className="whitespace-nowrap text-red-600">
+                  Save failed
+                </span>
+              ) : isSaving ? (
                 <Loader2 size={16} className="animate-spin text-[var(--accent-color)]" />
               ) : (
                 <Cloud size={16} className="text-[var(--text-muted)]" />

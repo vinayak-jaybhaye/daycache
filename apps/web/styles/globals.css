@@ -310,3 +310,71 @@ ul[data-type="taskList"] input[type="checkbox"] {
   height: 1.1rem;
   margin-top: 0.25rem;
 }
+
+/* Document typography applies equally to keyboard, slash-menu and toolbar edits. */
+.ProseMirror {
+  font-size: 1.125rem;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.ProseMirror > * + * {
+  margin-block-start: 0.65em;
+}
+.ProseMirror :is(h1, h2, h3) {
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  margin-block: 1.1em 0.3em;
+}
+.ProseMirror h1 {
+  font-size: 2em;
+}
+.ProseMirror h2 {
+  font-size: 1.55em;
+}
+.ProseMirror h3 {
+  font-size: 1.25em;
+}
+.ProseMirror ul {
+  list-style: disc;
+  padding-inline-start: 1.6em;
+}
+.ProseMirror ol {
+  list-style: decimal;
+  padding-inline-start: 1.6em;
+}
+.ProseMirror blockquote {
+  border-inline-start: 3px solid var(--accent-color);
+  padding-inline-start: 1em;
+  font-style: italic;
+}
+.ProseMirror a {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.ProseMirror pre {
+  background: var(--surface-sunken);
+  padding: 1em;
+  border-radius: 0.5em;
+  overflow: auto;
+}
+.ProseMirror code {
+  font-size: 0.9em;
+}
+.ProseMirror ul[data-type="taskList"] {
+  list-style: none;
+  padding-inline-start: 0;
+}
+.ProseMirror ul[data-type="taskList"] > li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+}
+.ProseMirror ul[data-type="taskList"] > li > div {
+  flex: 1;
+  min-width: 0;
+}
+.ProseMirror hr {
+  margin-block: 1.5em;
+  border-color: var(--border-soft);
+}

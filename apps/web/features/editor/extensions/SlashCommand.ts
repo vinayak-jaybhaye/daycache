@@ -41,12 +41,11 @@ export const SlashCommandExtension = Extension.create<SlashCommandOptions>({
           props: unknown;
         }) => {
           const cmd = item as SlashCommand;
+          editor.chain().focus().deleteRange(range).run();
           cmd.run({
             editor,
             ...this.options.context,
           } as SlashCommandContext);
-
-          editor.chain().focus().deleteRange(range).run();
         },
       }),
     ];

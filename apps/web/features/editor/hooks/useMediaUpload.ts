@@ -109,7 +109,10 @@ export function useMediaUpload(editor: Editor | null) {
 
       // Update the journal store with the new entry data
       useJournalStore.setState((state) => ({
-        entries: { ...state.entries, [entryId]: updatedEntry },
+        entries: {
+          ...state.entries,
+          [entryId]: { ...state.entries[entryId], media: updatedEntry.media },
+        },
       }));
 
       // 5. Push metadata into resolver cache immediately
@@ -136,9 +139,10 @@ export function useMediaUpload(editor: Editor | null) {
       const tr = currentEditor.view.state.tr.setNodeMarkup(currentPos, null, {
         ...node.attrs,
         mediaId: media_id,
+        uploadId: null,
       });
-      currentEditor.view.dispatch(tr);
       uploadPositions.delete(uploadId);
+      currentEditor.view.dispatch(tr.setMeta("addToHistory", false));
 
       // 8. Mark upload as complete (revokes blob URL)
       useUploadStore.getState().completeUpload(uploadId, media_id);
@@ -176,42 +180,36 @@ export function useMediaUpload(editor: Editor | null) {
 
   // Upload multiple files, inserting all placeholders first to preserve order
   const uploadFiles = useCallback(
-    (files: File[]) => {
+    (files: File[], dropPosition?: number) => {
       const currentEditor = editorRef.current;
       if (!currentEditor) return;
 
       const uploadPositions = getMediaImageStorage(currentEditor)?.uploadPositions;
       if (!uploadPositions) return;
 
-      // Insert all placeholder nodes synchronously at the current cursor
-      const insertions: Array<{ uploadId: string; pos: number; file: File }> = [];
+      const uploads = files.map((file) => ({ uploadId: crypto.randomUUID(), file }));
+      const placeholders = uploads.map(({ uploadId, file }) => ({
+        type: "mediaImage",
+        attrs: { uploadId, alt: file.name },
+      }));
+      const inserted = currentEditor
+        .chain()
+        .focus()
+        .insertContentAt(dropPosition ?? currentEditor.state.selection.from, placeholders)
+        .run();
+      if (!inserted) return;
 
-      for (const file of files) {
-        const uploadId = crypto.randomUUID();
-        const blobUrl = URL.createObjectURL(file);
-
-        // Start tracking in upload store (pass file for retry support)
-        useUploadStore.getState().startUpload(uploadId, blobUrl, file);
-
-        // Insert mediaImage placeholder node
-        const { from } = currentEditor.state.selection;
-        currentEditor
-          .chain()
-          .focus()
-          .insertContentAt(from, {
-            type: "mediaImage",
-            attrs: { mediaId: null, src: null, alt: file.name, title: "" },
-          })
-          .run();
-
-        // The node was inserted at `from`. Track its position.
-        // After insertion, the node sits at `from`.
-        uploadPositions.set(uploadId, from);
-        insertions.push({ uploadId, pos: from, file });
-      }
-
-      // Start all uploads concurrently (non-blocking)
-      for (const { uploadId, file } of insertions) {
+      // Block insertion can split a paragraph. Read the final positions from
+      // the document and preserve file-picker order in a single undo step.
+      const positions = new Map<string, number>();
+      currentEditor.state.doc.descendants((node, pos) => {
+        if (node.attrs.uploadId) positions.set(node.attrs.uploadId, pos);
+      });
+      for (const { uploadId, file } of uploads) {
+        const pos = positions.get(uploadId);
+        if (pos === undefined) continue;
+        uploadPositions.set(uploadId, pos);
+        useUploadStore.getState().startUpload(uploadId, URL.createObjectURL(file), file);
         uploadSingleFile(file, uploadId);
       }
     },
@@ -240,7 +238,11 @@ export function useMediaUpload(editor: Editor | null) {
       if (imageFiles.length === 0) return false;
 
       event.preventDefault();
-      uploadFiles(imageFiles);
+      const position = editorRef.current?.view.posAtCoords({
+        left: event.clientX,
+        top: event.clientY,
+      });
+      uploadFiles(imageFiles, position?.pos);
       return true;
     },
     [uploadFiles],
@@ -260,31 +262,6 @@ export function useMediaUpload(editor: Editor | null) {
     };
     input.click();
   }, [uploadFiles]);
-
-  // Wire up onMediaDeleted callback for backend cleanup
-  useEffect(() => {
-    const currentEditor = editorRef.current;
-    if (!currentEditor) return;
-
-    const storage = getMediaImageStorage(currentEditor);
-    if (!storage) return;
-
-    storage.onMediaDeleted = (mediaId: string) => {
-      const { activeEntryId } = useJournalStore.getState();
-      if (!activeEntryId || activeEntryId === "new") return;
-
-      // Fire-and-forget backend cleanup
-      entriesApi.deleteMedia(activeEntryId, mediaId).catch((err: unknown) => {
-        console.error("Failed to remove media from backend:", err);
-      });
-    };
-
-    return () => {
-      if (storage) {
-        storage.onMediaDeleted = null;
-      }
-    };
-  }, [editor]);
 
   // Cleanup on unmount — cancel all active uploads
   useEffect(() => {

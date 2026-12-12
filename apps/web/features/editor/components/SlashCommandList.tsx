@@ -55,7 +55,7 @@ export const SlashCommandList = forwardRef<SlashCommandListRef, SlashCommandList
           return true;
         }
         if (event.key === "Enter") {
-          const item = items[selectedIndex];
+          const item = Object.values(groups).flat()[selectedIndex];
           if (item && item.isEnabled(editor)) {
             command(item);
           }
@@ -105,6 +105,7 @@ export const SlashCommandList = forwardRef<SlashCommandListRef, SlashCommandList
                       ? "slash-command-selected bg-[var(--border-soft)]"
                       : "hover:bg-[var(--border-soft)]/50"
                   } ${!enabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={() => enabled && command(item)}
                   onMouseEnter={() => setSelectedIndex(currentIndex)}
                 >

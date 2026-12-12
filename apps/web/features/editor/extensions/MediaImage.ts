@@ -26,8 +26,6 @@ const uploadTrackingPluginKey = new PluginKey("mediaImageUploadTracking");
  * The position tracking plugin maintains uploadId → doc position mapping,
  * remapping on every transaction and auto-detecting node deletion/undo.
  *
- * When a node with a mediaId is deleted, onMediaDeleted is called for
- * backend cleanup.
  */
 export const MediaImage = Node.create<MediaImageOptions, MediaImageStorage>({
   name: "mediaImage",
@@ -44,6 +42,7 @@ export const MediaImage = Node.create<MediaImageOptions, MediaImageStorage>({
   addAttributes() {
     return {
       mediaId: { default: null },
+      uploadId: { default: null, rendered: false },
       src: { default: null },
       alt: { default: "" },
       title: { default: "" },
@@ -80,7 +79,6 @@ export const MediaImage = Node.create<MediaImageOptions, MediaImageStorage>({
     return {
       resolver: null,
       uploadPositions: new Map<string, number>(),
-      onMediaDeleted: null,
     };
   },
 
@@ -110,7 +108,7 @@ export const MediaImage = Node.create<MediaImageOptions, MediaImageStorage>({
       new Plugin({
         key: uploadTrackingPluginKey,
 
-        appendTransaction(transactions, oldState, newState) {
+        appendTransaction(transactions, _oldState, newState) {
           const uploadPositions = extensionStorage.uploadPositions;
           let hasChanges = false;
           for (const tr of transactions) {
@@ -118,28 +116,6 @@ export const MediaImage = Node.create<MediaImageOptions, MediaImageStorage>({
             hasChanges = true;
           }
           if (!hasChanges) return null;
-
-          // Track uploaded media nodes (with mediaId) that were deleted
-          const oldMediaIds = new Set<string>();
-          oldState.doc.descendants((node) => {
-            if (node.type.name === "mediaImage" && node.attrs.mediaId) {
-              oldMediaIds.add(node.attrs.mediaId);
-            }
-          });
-
-          const newMediaIds = new Set<string>();
-          newState.doc.descendants((node) => {
-            if (node.type.name === "mediaImage" && node.attrs.mediaId) {
-              newMediaIds.add(node.attrs.mediaId);
-            }
-          });
-
-          // Find deleted media nodes and fire callback
-          for (const mediaId of oldMediaIds) {
-            if (!newMediaIds.has(mediaId) && extensionStorage.onMediaDeleted) {
-              extensionStorage.onMediaDeleted(mediaId);
-            }
-          }
 
           // Handle upload position tracking (for placeholder nodes)
           if (uploadPositions.size === 0) return null;
@@ -153,7 +129,7 @@ export const MediaImage = Node.create<MediaImageOptions, MediaImageStorage>({
             }
 
             const node = newState.doc.nodeAt(newPos);
-            if (node && node.type.name === "mediaImage" && node.attrs.mediaId === null) {
+            if (node && node.type.name === "mediaImage" && node.attrs.uploadId === uploadId) {
               uploadPositions.set(uploadId, newPos);
             } else {
               toRemove.push(uploadId);

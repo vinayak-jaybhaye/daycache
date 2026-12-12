@@ -4,31 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import { useJournalStore } from "@/store/useJournalStore";
 
-/**
- * Recursively scans a TipTap document JSON to extract all mediaImage
- * nodes with a mediaId attribute, returning a list of media IDs.
- */
-function extractMediaIds(doc: Record<string, unknown>): string[] {
-  const ids: string[] = [];
-
-  function walk(node: Record<string, unknown> | null | undefined) {
-    if (!node) return;
-    if (node.type === "mediaImage") {
-      const attrs = node.attrs as Record<string, unknown> | undefined;
-      if (attrs?.mediaId) {
-        ids.push(attrs.mediaId as string);
-      }
-    }
-    if (Array.isArray(node.content)) {
-      for (const child of node.content as Array<Record<string, unknown>>) {
-        walk(child);
-      }
-    }
-  }
-
-  walk(doc);
-  return ids;
-}
+import { prepareContentForSave, extractMediaIds } from "../utils/content";
 
 /**
  * useAutoSave — debounced auto-save for the editor.
@@ -40,6 +16,7 @@ function extractMediaIds(doc: Record<string, unknown>): string[] {
  */
 export function useAutoSave(editor: Editor | null, title: string, activeEntryId: string | null) {
   const [isSaving, setIsSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const lastSavedRef = useRef<{ title: string; content: string }>({
     title: "",
     content: "",
@@ -51,8 +28,10 @@ export function useAutoSave(editor: Editor | null, title: string, activeEntryId:
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
 
+    let cancelled = false;
     const triggerSave = async () => {
-      const contentJSON = editor.getJSON();
+      if (cancelled || useJournalStore.getState().activeEntryId !== activeEntryId) return;
+      const contentJSON = prepareContentForSave(editor.getJSON());
       const contentText = editor.getText();
       const contentStr = JSON.stringify(contentJSON);
 
@@ -70,16 +49,17 @@ export function useAutoSave(editor: Editor | null, title: string, activeEntryId:
       }
 
       setIsSaving(true);
+      setSaveFailed(false);
       isSavingRef.current = true;
       pendingSaveRef.current = false;
-      const { createEntry, updateEntry, entries } = useJournalStore.getState();
+      const { ensureEntry, updateEntry, entries } = useJournalStore.getState();
 
       // Extract media_ids from the document for backend reconciliation
       const mediaIds = extractMediaIds(contentJSON);
 
       try {
         if (activeEntryId === "new") {
-          await createEntry({
+          await ensureEntry({
             title,
             content: contentJSON, // Send as JSON object
           });
@@ -96,6 +76,7 @@ export function useAutoSave(editor: Editor | null, title: string, activeEntryId:
           }
         }
       } catch (err) {
+        setSaveFailed(true);
         console.error("Auto-save failed:", err);
       } finally {
         setIsSaving(false);
@@ -122,6 +103,7 @@ export function useAutoSave(editor: Editor | null, title: string, activeEntryId:
     editor.on("update", debouncedSave);
 
     return () => {
+      cancelled = true;
       clearTimeout(handler);
       editor.off("update", debouncedSave);
     };
@@ -142,5 +124,5 @@ export function useAutoSave(editor: Editor | null, title: string, activeEntryId:
     }
   }, [activeEntryId]);
 
-  return { isSaving };
+  return { isSaving, saveFailed };
 }

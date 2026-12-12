@@ -66,6 +66,8 @@ export const ToolbarButton: React.FC<ToolbarButtonProps> = ({
 
   return (
     <button
+      type="button"
+      onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
       disabled={isDisabled || isLoading}
       title={title}

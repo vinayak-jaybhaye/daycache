@@ -59,7 +59,7 @@ export const JournalTiptapEditor: React.FC<JournalTiptapEditorProps> = ({
         nested: true,
       }),
       Link.configure({
-        openOnClick: false,
+        openOnClick: true,
         autolink: true,
         linkOnPaste: true,
         defaultProtocol: "https",

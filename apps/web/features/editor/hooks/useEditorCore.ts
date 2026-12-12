@@ -77,7 +77,7 @@ export function useEditorCore(options: UseEditorCoreOptions): Editor | null {
 
       // Links
       Link.configure({
-        openOnClick: false,
+        openOnClick: true,
         autolink: true,
         defaultProtocol: "https",
       }),

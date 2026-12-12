@@ -5,7 +5,7 @@
 
 import React, { useState, useRef } from "react";
 import { Undo, Redo, Image as ImageIcon, HelpCircle } from "lucide-react";
-import type { Editor } from "@tiptap/react";
+import { useEditorState, type Editor } from "@tiptap/react";
 import { ToolbarButton } from "./ToolbarButton";
 import { ToolbarDivider } from "./ToolbarDivider";
 import { KeyboardHints } from "./KeyboardHints";
@@ -31,6 +31,10 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   onImageUpload,
   className = "",
 }) => {
+  const history = useEditorState({
+    editor,
+    selector: ({ editor }) => ({ undo: editor.can().undo(), redo: editor.can().redo() }),
+  });
   const [showHints, setShowHints] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -46,7 +50,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
       >
         <ToolbarButton
           onClick={() => editor.chain().focus().undo().run()}
-          isDisabled={!editor.can().undo()}
+          isDisabled={!history.undo}
           title="Undo (Ctrl+Z)"
           size="md"
         >
@@ -55,7 +59,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
 
         <ToolbarButton
           onClick={() => editor.chain().focus().redo().run()}
-          isDisabled={!editor.can().redo()}
+          isDisabled={!history.redo}
           title="Redo (Ctrl+Shift+Z)"
           size="md"
         >

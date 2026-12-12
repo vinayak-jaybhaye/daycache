@@ -42,7 +42,6 @@ export interface MediaResolver {
 export interface MediaImageStorage {
   resolver: MediaResolver | null;
   uploadPositions: Map<string, number>;
-  onMediaDeleted: ((mediaId: string) => void) | null;
 }
 
 /**

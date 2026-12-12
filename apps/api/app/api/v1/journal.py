@@ -7,7 +7,7 @@ from datetime import date
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 
 from app.api.deps import get_arq_pool, get_current_user, get_db, get_settings
 from app.db.models import User
@@ -344,22 +344,32 @@ async def request_entry_media_upload(
 async def confirm_entry_media_upload(
     id: UUID,
     media_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     storage: StorageBackend = Depends(get_storage),
     arq_pool: ArqRedis = Depends(get_arq_pool),
     settings: Settings = Depends(get_settings),
 ) -> JournalEntryResponse:
     """Confirm the media asset upload and link it to the journal entry."""
-    return await JournalService.confirm_media_upload(
+    entry = await JournalService.confirm_media_upload(
         db=db,
         storage=storage,
-        arq_pool=arq_pool,
         settings=settings,
         user_id=current_user.id,
         entry_id=id,
         media_id=media_id,
     )
+    # The function-scoped database dependency commits before dispatch.
+    if any(m.id == media_id and m.processing_status == "pending" for m in entry.media):
+        background_tasks.add_task(
+            arq_pool.enqueue_job,
+            "process_media",
+            str(media_id),
+            _job_id=str(media_id),
+            _queue_name="media_processing_queue",
+        )
+    return entry
 
 
 @entries_router.delete(

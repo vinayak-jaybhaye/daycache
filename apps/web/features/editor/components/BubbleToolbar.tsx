@@ -32,24 +32,28 @@ export const BubbleToolbar: React.FC<BubbleToolbarProps> = ({ editor }) => {
       className="z-50 flex gap-1 overflow-hidden rounded-lg border border-[var(--border-soft)] bg-[var(--bg-color)] p-1 shadow-lg"
     >
       <ToolbarButton
+        title="Bold"
         onClick={() => editor.chain().focus().toggleBold().run()}
         isActive={editor.isActive("bold")}
       >
         <Bold size={16} />
       </ToolbarButton>
       <ToolbarButton
+        title="Italic"
         onClick={() => editor.chain().focus().toggleItalic().run()}
         isActive={editor.isActive("italic")}
       >
         <Italic size={16} />
       </ToolbarButton>
       <ToolbarButton
+        title="Strikethrough"
         onClick={() => editor.chain().focus().toggleStrike().run()}
         isActive={editor.isActive("strike")}
       >
         <Strikethrough size={16} />
       </ToolbarButton>
       <ToolbarButton
+        title="Link"
         onClick={() => {
           if (editor.isActive("link")) {
             editor.chain().focus().unsetLink().run();
@@ -74,18 +78,21 @@ export const BubbleToolbar: React.FC<BubbleToolbarProps> = ({ editor }) => {
       <ToolbarDivider />
 
       <ToolbarButton
+        title="Heading 1"
         onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
         isActive={editor.isActive("heading", { level: 1 })}
       >
         <Heading1 size={16} />
       </ToolbarButton>
       <ToolbarButton
+        title="Heading 2"
         onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
         isActive={editor.isActive("heading", { level: 2 })}
       >
         <Heading2 size={16} />
       </ToolbarButton>
       <ToolbarButton
+        title="Quote"
         onClick={() => editor.chain().focus().toggleBlockquote().run()}
         isActive={editor.isActive("blockquote")}
       >
@@ -95,12 +102,14 @@ export const BubbleToolbar: React.FC<BubbleToolbarProps> = ({ editor }) => {
       <ToolbarDivider />
 
       <ToolbarButton
+        title="Bullet list"
         onClick={() => editor.chain().focus().toggleBulletList().run()}
         isActive={editor.isActive("bulletList")}
       >
         <List size={16} />
       </ToolbarButton>
       <ToolbarButton
+        title="Numbered list"
         onClick={() => editor.chain().focus().toggleOrderedList().run()}
         isActive={editor.isActive("orderedList")}
       >

@@ -17,35 +17,12 @@ import { ImageOff, RotateCcw, Trash2, Loader2 } from "lucide-react";
  * 3. If src → render external URL
  * 4. Otherwise → broken placeholder
  */
-export const MediaImageView: React.FC<ReactNodeViewProps> = ({
-  node,
-  editor,
-  getPos,
-  deleteNode,
-}) => {
+export const MediaImageView: React.FC<ReactNodeViewProps> = ({ node, editor, deleteNode }) => {
   const { mediaId, src, alt, title } = node.attrs;
   const [showOverlay, setShowOverlay] = React.useState(false);
 
-  // Find if there's an active upload at this node's position
-  const uploadPositions = (
-    (editor.storage as unknown as Record<string, unknown>).mediaImage as
-      MediaImageStorage | undefined
-  )?.uploadPositions;
   const uploads = useUploadStore((state) => state.uploads);
-
-  let activeUploadId: string | null = null;
-  if (uploadPositions) {
-    const pos = typeof getPos === "function" ? getPos() : undefined;
-    if (pos !== undefined) {
-      for (const [uid, uPos] of uploadPositions.entries()) {
-        if (uPos === pos) {
-          activeUploadId = uid;
-          break;
-        }
-      }
-    }
-  }
-
+  const activeUploadId = node.attrs.uploadId as string | null;
   const activeUpload = activeUploadId ? uploads[activeUploadId] : null;
 
   // Resolve media metadata from resolver
@@ -117,8 +94,6 @@ export const MediaImageView: React.FC<ReactNodeViewProps> = ({
 
   const handleDeleteUploaded = React.useCallback(() => {
     if (!mediaId) return;
-    // The MediaImage extension's appendTransaction will detect the deletion
-    // and fire onMediaDeleted for backend cleanup
     deleteNode();
   }, [mediaId, deleteNode]);
 
