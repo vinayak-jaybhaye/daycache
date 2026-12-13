@@ -7,7 +7,6 @@ Mark an item complete after its implementation and verification are finished. Re
 ### Trash and media
 
 - [ ] **Expire Trash entries after 30 days.** Reuse the permanent-delete path so expiration removes the same database records and queues the same media cleanup as manual deletion.
-- [ ] **Clean up orphaned photos after Undo or removal.** A completed upload can become unreferenced if the user undoes it and leaves the editor. Keep the original and thumbnail during a grace period so Undo or Redo can reattach the photo. Before cleanup, recheck journal and avatar references. Verify both leaving the editor after Undo and reattaching before cleanup.
 
 ### AI and privacy
 
@@ -24,3 +23,5 @@ Mark an item complete after its implementation and verification are finished. Re
 - [x] **Invalidate affected summaries on journal changes** (`5ddf291`). The summary API and Reflect reuse saved versions with matching input hashes and regenerate when needed. Invalidation follows the affected daily, weekly, monthly, and yearly periods.
 - [x] **Add Trash and Restore** (`ad449e2`). Trashed entries stay out of search and new Recall retrieval. Their attached photos, text chunks, and embeddings remain available for restore.
 - [x] **Add manual permanent deletion** (`ad449e2`). Delete the entry, chunks, embeddings, and affected summary data. Queue storage cleanup for private media and preserve files still referenced by other entries or avatars.
+- [x] **Clean up orphaned photos after Undo or removal** (`d0d0491`). Confirm uploads separately from attaching them. Keep detached photos for 24 hours, recheck journal and avatar references, then queue unused files for deletion.
+- [x] **Protect edits when leaving the editor** (`d0d0491`). Flush autosave before in-app navigation and keep a recoverable local draft until the API acknowledges it. Surface conflicting edits without overwriting the saved version automatically.
