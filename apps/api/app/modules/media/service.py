@@ -133,7 +133,7 @@ class MediaService:
             UnprocessableError: If the object is not found in storage.
         """
         repo = MediaRepository(db)
-        media = await repo.get_by_id_for_user(user_id, media_id)
+        media = await repo.get_by_id_for_user(user_id, media_id, for_update=True)
         if media is None:
             raise NotFoundError("Media not found.")
 
@@ -236,6 +236,16 @@ class MediaService:
             raise NotFoundError("Media not found.")
 
         await MediaService.delete_media_by_id(db, storage, media.id)
+
+    @staticmethod
+    async def delete_unreferenced_media(
+        db: AsyncSession, storage: StorageBackend, media_id: UUID
+    ) -> None:
+        """Delete retired media only when no journal entry or avatar uses it."""
+        repo = MediaRepository(db)
+        media = await repo.get_by_id(media_id, for_update=True)
+        if media is not None and not await repo.referenced_ids([media_id]):
+            await MediaService.delete_media_by_id(db, storage, media_id)
 
     @staticmethod
     async def delete_media_by_id(

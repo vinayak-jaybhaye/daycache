@@ -105,15 +105,7 @@ export function useMediaUpload(editor: Editor | null) {
 
       // 4. Confirm upload with backend
       useUploadStore.getState().setConfirming(uploadId);
-      const updatedEntry = await entriesApi.confirmMediaUpload(entryId, media_id);
-
-      // Update the journal store with the new entry data
-      useJournalStore.setState((state) => ({
-        entries: {
-          ...state.entries,
-          [entryId]: { ...state.entries[entryId], media: updatedEntry.media },
-        },
-      }));
+      const updatedEntry = await entriesApi.confirmMediaUpload(entryId, media_id, false);
 
       // 5. Push metadata into resolver cache immediately
       const resolver = getMediaImageStorage(currentEditor)?.resolver ?? null;
@@ -126,7 +118,7 @@ export function useMediaUpload(editor: Editor | null) {
 
       // 6. Verify node still exists at tracked position before updating
       const currentPos = uploadPositions?.get(uploadId);
-      if (currentPos === undefined) return;
+      if (currentPos === undefined || currentEditor.isDestroyed) return;
 
       const node = currentEditor.view.state.doc.nodeAt(currentPos);
       if (!node || node.type.name !== "mediaImage" || node.attrs.mediaId !== null) {
@@ -136,11 +128,9 @@ export function useMediaUpload(editor: Editor | null) {
       }
 
       // 7. Update node attrs: set mediaId, clear position tracking
-      const tr = currentEditor.view.state.tr.setNodeMarkup(currentPos, null, {
-        ...node.attrs,
-        mediaId: media_id,
-        uploadId: null,
-      });
+      const tr = currentEditor.view.state.tr
+        .setNodeAttribute(currentPos, "mediaId", media_id)
+        .setNodeAttribute(currentPos, "uploadId", null);
       uploadPositions.delete(uploadId);
       currentEditor.view.dispatch(tr.setMeta("addToHistory", false));
 

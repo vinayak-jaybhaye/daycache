@@ -208,61 +208,31 @@ class UserService:
             _queue_name="media_processing_queue",
         )
 
-        # Delete the previous avatar's storage objects before switching the
-        # reference — avoids orphaned S3 objects accumulating over time.
-        await UserService._delete_avatar_storage(db, storage, user)
-
-        # Set the avatar reference — worker is unaware of this relationship.
-        user.avatar_media_id = str(media.id)
-        await db.flush()
-        await db.refresh(user)
+        await UserService._replace_avatar(db, storage, user, media.id)
         return user
 
     @staticmethod
     async def remove_avatar(
         db: AsyncSession, user: User, storage: StorageBackend
     ) -> User:
-        """Clear the user's avatar reference and delete its storage objects.
-
-        Deletes the media record and both the original and thumbnail objects
-        from storage so no orphaned S3 objects accumulate.
-
-        Args:
-            db: Active database session.
-            user: The authenticated User ORM instance.
-            storage: Configured storage backend.
-
-        Returns:
-            The updated User instance.
-        """
-        await UserService._delete_avatar_storage(db, storage, user)
-        user.avatar_media_id = None
-        await db.flush()
-        await db.refresh(user)
+        """Clear the avatar reference and remove the media if unused."""
+        await UserService._replace_avatar(db, storage, user, None)
         return user
 
     @staticmethod
-    async def _delete_avatar_storage(
-        db: AsyncSession,
-        storage: StorageBackend,
-        user: User,
+    async def _replace_avatar(
+        db: AsyncSession, storage: StorageBackend, user: User, media_id: UUID | None
     ) -> None:
-        """Delete the current avatar media record and its S3 objects.
-
-        Safe to call when ``user.avatar_media_id`` is ``None`` — no-op in
-        that case.  Delegates deletion logic directly to the media service.
-
-        Args:
-            db: Active database session.
-            storage: Configured storage backend.
-            user: User whose current avatar should be cleaned up.
-        """
-        if not user.avatar_media_id:
-            return
-
         from app.modules.media.service import MediaService
 
-        await MediaService.delete_media_by_id(db, storage, UUID(user.avatar_media_id))
+        previous_id = user.avatar_media_id
+        user.avatar_media_id = str(media_id) if media_id is not None else None
+        await db.flush()
+        if previous_id and previous_id != user.avatar_media_id:
+            await MediaService.delete_unreferenced_media(
+                db, storage, UUID(str(previous_id))
+            )
+        await db.refresh(user)
 
     @staticmethod
     async def get_profile(db: AsyncSession, user_id: UUID) -> User:

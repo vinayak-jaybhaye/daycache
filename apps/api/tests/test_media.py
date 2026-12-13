@@ -470,3 +470,51 @@ async def test_avatar_remove_no_auth(async_client: AsyncClient) -> None:
     """Unauthenticated delete returns 401."""
     resp = await async_client.delete("/api/v1/users/me/avatar")
     assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_removing_shared_avatar_preserves_journal_media(
+    async_client: AsyncClient,
+    auth_headers: dict[str, str],
+    storage: InMemoryStorage,
+    db_session: AsyncSession,
+) -> None:
+    from uuid import UUID
+
+    upload = await _request_avatar_upload(async_client, auth_headers)
+    key = upload["upload_url"].removeprefix("http://fake-storage/put/")
+    await _simulate_put(storage, key)
+    response = await async_client.post(
+        "/api/v1/users/me/avatar/confirm", headers=auth_headers
+    )
+    assert response.status_code == 200
+    media = await db_session.get(Media, UUID(upload["media_id"]))
+    assert media is not None and media.orphaned_at is None
+
+    response = await async_client.post(
+        "/api/v1/entries",
+        headers=auth_headers,
+        json={
+            "date": "2025-03-01",
+            "title": "Shared photo",
+            "media_ids": [upload["media_id"]],
+        },
+    )
+    assert response.status_code == 201
+    entry = response.json()
+    response = await async_client.delete(
+        "/api/v1/users/me/avatar", headers=auth_headers
+    )
+    assert response.status_code == 200
+    await db_session.refresh(media)
+    assert media.orphaned_at is None
+    assert await storage.object_exists(key)
+
+    response = await async_client.patch(
+        f"/api/v1/entries/{entry['id']}",
+        headers=auth_headers,
+        json={"version": entry["version"], "media_ids": []},
+    )
+    assert response.status_code == 200
+    await db_session.refresh(media)
+    assert media.orphaned_at is not None

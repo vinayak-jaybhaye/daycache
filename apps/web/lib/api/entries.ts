@@ -230,8 +230,14 @@ export const entriesApi = {
   /**
    * Confirm media upload and enqueue background processing, returns the updated entry
    */
-  confirmMediaUpload: async (entryId: string, mediaId: string): Promise<EntryResponse> => {
-    const response = await api.post(`/api/v1/entries/${entryId}/media/${mediaId}/confirm`);
+  confirmMediaUpload: async (
+    entryId: string,
+    mediaId: string,
+    attach = true,
+  ): Promise<EntryResponse> => {
+    const response = await api.post(`/api/v1/entries/${entryId}/media/${mediaId}/confirm`, null, {
+      params: { attach },
+    });
     return response.data;
   },
 

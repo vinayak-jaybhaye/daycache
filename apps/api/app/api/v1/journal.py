@@ -376,13 +376,14 @@ async def confirm_entry_media_upload(
     id: UUID,
     media_id: UUID,
     background_tasks: BackgroundTasks,
+    attach: bool = Query(True),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db, scope="function"),
     storage: StorageBackend = Depends(get_storage),
     arq_pool: ArqRedis = Depends(get_arq_pool),
     settings: Settings = Depends(get_settings),
 ) -> JournalEntryResponse:
-    """Confirm the media asset upload and link it to the journal entry."""
+    """Confirm an uploaded asset, optionally linking it to the journal entry."""
     entry = await JournalService.confirm_media_upload(
         db=db,
         storage=storage,
@@ -390,6 +391,7 @@ async def confirm_entry_media_upload(
         user_id=current_user.id,
         entry_id=id,
         media_id=media_id,
+        attach=attach,
     )
     # The function-scoped database dependency commits before dispatch.
     if any(m.id == media_id and m.processing_status == "pending" for m in entry.media):

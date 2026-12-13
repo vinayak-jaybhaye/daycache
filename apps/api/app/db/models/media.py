@@ -60,6 +60,8 @@ class Media(UUIDMixin, TimestampMixin, Base):
         nullable=False,
     )
 
+    orphaned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     # Processing lifecycle — NULL until the upload is confirmed.
     processing_status: Mapped[MediaProcessingStatus | None] = mapped_column(
         SQLEnum(
@@ -103,6 +105,11 @@ class Media(UUIDMixin, TimestampMixin, Base):
             "idx_media_stale_upload",
             "upload_expires_at",
             postgresql_where=text("upload_status = 'pending'"),
+        ),
+        Index(
+            "idx_media_orphaned_at",
+            "orphaned_at",
+            postgresql_where=text("orphaned_at IS NOT NULL"),
         ),
         # Partial index for the worker queue — only scans active processing rows.
         Index(

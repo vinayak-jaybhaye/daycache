@@ -40,11 +40,6 @@ export const JournalTiptapEditor: React.FC<JournalTiptapEditorProps> = ({
   onSavingChange,
 }) => {
   const mediaUploadRef = useRef<ReturnType<typeof useMediaUpload> | null>(null);
-  const syncedEntryRef = useRef({
-    id: activeEntryId,
-    hasServerContent: hasServerContent(content, contentText),
-  });
-
   const triggerImageUpload = useCallback(() => {
     mediaUploadRef.current?.triggerFilePicker();
   }, []);
@@ -101,11 +96,15 @@ export const JournalTiptapEditor: React.FC<JournalTiptapEditorProps> = ({
     mediaUploadRef.current = mediaUpload;
   }, [mediaUpload]);
 
-  const { isSaving } = useAutoSave(editor, title, activeEntryId);
+  const { status, changeTitle } = useAutoSave(editor, activeEntryId);
 
   useEffect(() => {
-    onSavingChange(isSaving);
-  }, [isSaving, onSavingChange]);
+    onSavingChange(status === "saving");
+  }, [status, onSavingChange]);
+
+  useEffect(() => {
+    changeTitle(title);
+  }, [changeTitle, title]);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -118,25 +117,6 @@ export const JournalTiptapEditor: React.FC<JournalTiptapEditorProps> = ({
       storage.resolver = resolver;
     }
   }, [editor, resolver]);
-
-  useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
-
-    const nextHasServerContent = hasServerContent(content, contentText);
-    const entryChanged = syncedEntryRef.current.id !== activeEntryId;
-    const serverContentArrived = !syncedEntryRef.current.hasServerContent && nextHasServerContent;
-
-    if (!entryChanged && !serverContentArrived) return;
-
-    syncedEntryRef.current = {
-      id: activeEntryId,
-      hasServerContent: nextHasServerContent,
-    };
-
-    editor.commands.setContent(normalizeEditorContent(content, contentText), {
-      emitUpdate: false,
-    });
-  }, [activeEntryId, content, contentText, editor]);
 
   useEffect(() => {
     const handleRetryEvent = (event: Event) => {
@@ -161,13 +141,3 @@ export const JournalTiptapEditor: React.FC<JournalTiptapEditorProps> = ({
     </>
   );
 };
-
-function hasServerContent(
-  content: JournalEntryResponse["content"] | null | undefined,
-  contentText?: string | null,
-) {
-  return Boolean(
-    (content && Object.keys(content).length > 0) ||
-    (typeof contentText === "string" && contentText.length > 0),
-  );
-}

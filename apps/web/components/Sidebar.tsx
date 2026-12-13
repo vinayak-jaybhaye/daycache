@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Home,
@@ -25,9 +25,11 @@ import { useUIStore } from "@/store/useUIStore";
 import { useJournalStore } from "@/store/useJournalStore";
 import { useCollectionStore } from "@/store/useCollectionStore";
 import { useTagStore } from "@/store/useTagStore";
+import { saveBeforeLeaving } from "@/features/editor/utils/editorNavigation";
 
 export const Sidebar = () => {
   const pathname = usePathname();
+  const router = useRouter();
   const { isSidebarOpen, setSidebarOpen } = useUIStore();
   const { currentFilter, setFilter } = useJournalStore();
   const { collections, fetchCollections, createCollection, deleteCollection, updateCollection } =
@@ -61,6 +63,18 @@ export const Sidebar = () => {
     { id: "trash", href: "/trash", icon: Trash2, label: "Trash" },
     { id: "settings", href: "/settings", icon: Settings, label: "Settings" },
   ];
+
+  const navigate = async (
+    event: { preventDefault: () => void },
+    href: string,
+    resetFilter = false,
+  ) => {
+    event.preventDefault();
+    if (!(await saveBeforeLeaving())) return;
+    if (resetFilter) setFilter({ type: "all" });
+    if (window.innerWidth < 768) setSidebarOpen(false);
+    router.push(href);
+  };
 
   const handleCreateCollection = async (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter" && newCollectionName.trim()) {
@@ -132,10 +146,7 @@ export const Sidebar = () => {
                 <Link
                   key={id}
                   href={href}
-                  onClick={() => {
-                    setFilter({ type: "all" });
-                    if (window.innerWidth < 768) setSidebarOpen(false);
-                  }}
+                  onNavigate={(event) => void navigate(event, href, true)}
                   className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                     isActive
                       ? "bg-[var(--ink-color)] text-[var(--bg-color)] shadow-md"
@@ -152,9 +163,7 @@ export const Sidebar = () => {
           <div className="px-3">
             <Link
               href="/favorites"
-              onClick={() => {
-                if (window.innerWidth < 768) setSidebarOpen(false);
-              }}
+              onNavigate={(event) => void navigate(event, "/favorites")}
               className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
                 pathname === "/favorites"
                   ? "bg-[var(--card-bg)] font-medium text-[var(--ink-color)] shadow-sm"
@@ -238,9 +247,7 @@ export const Sidebar = () => {
                         <>
                           <Link
                             href={`/collection/${c.id}`}
-                            onClick={() => {
-                              if (window.innerWidth < 768) setSidebarOpen(false);
-                            }}
+                            onNavigate={(event) => void navigate(event, `/collection/${c.id}`)}
                             className="flex flex-1 items-center gap-3 truncate text-left"
                           >
                             <Notebook size={16} className="shrink-0" />
@@ -335,9 +342,7 @@ export const Sidebar = () => {
                     >
                       <Link
                         href={`/tag/${tag.id}`}
-                        onClick={() => {
-                          if (window.innerWidth < 768) setSidebarOpen(false);
-                        }}
+                        onNavigate={(event) => void navigate(event, `/tag/${tag.id}`)}
                         className="flex flex-1 items-center gap-2 truncate text-left"
                       >
                         <span

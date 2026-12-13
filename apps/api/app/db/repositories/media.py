@@ -9,7 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.enums import MediaProcessingStatus, MediaUploadStatus
-from app.db.models import Media
+from app.db.models import JournalMedia, Media, MediaObjectDeletion, User
 from app.db.repositories.base import BaseRepository
 
 
@@ -25,7 +25,9 @@ class MediaRepository(BaseRepository[Media]):
             return await self._session.get(Media, id, with_for_update=True)
         return await super().get_by_id(id)
 
-    async def get_by_id_for_user(self, user_id: UUID, media_id: UUID) -> Media | None:
+    async def get_by_id_for_user(
+        self, user_id: UUID, media_id: UUID, *, for_update: bool = False
+    ) -> Media | None:
         """Fetch a media record belonging to a specific user.
 
         Returns None for expired or non-existent records so callers
@@ -40,13 +42,14 @@ class MediaRepository(BaseRepository[Media]):
             The Media instance if it exists and belongs to the user,
             or None otherwise.
         """
-        result = await self._session.execute(
-            select(Media).where(
-                Media.id == media_id,
-                Media.user_id == str(user_id),
-                Media.upload_status != MediaUploadStatus.EXPIRED,
-            )
+        stmt = select(Media).where(
+            Media.id == media_id,
+            Media.user_id == str(user_id),
+            Media.upload_status != MediaUploadStatus.EXPIRED,
         )
+        if for_update:
+            stmt = stmt.with_for_update()
+        result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
     async def get_pending_avatar_upload(self, user_id: UUID) -> Media | None:
@@ -73,6 +76,7 @@ class MediaRepository(BaseRepository[Media]):
             )
             .order_by(desc(Media.created_at))
             .limit(1)
+            .with_for_update()
         )
         return result.scalar_one_or_none()
 
@@ -145,6 +149,43 @@ class MediaRepository(BaseRepository[Media]):
         media.processing_error = error
         await self._session.flush()
 
+    async def list_due_orphans(self, before: datetime) -> list[Media]:
+        """Lock a batch before rechecking its references in a separate statement."""
+        result = await self._session.scalars(
+            select(Media)
+            .where(Media.orphaned_at <= before)
+            .order_by(Media.orphaned_at, Media.id)
+            .limit(100)
+            .with_for_update(skip_locked=True)
+        )
+        return list(result)
+
+    async def referenced_ids(self, media_ids: list[UUID]) -> set[UUID]:
+        result = await self._session.scalars(
+            select(JournalMedia.media_id)
+            .where(JournalMedia.media_id.in_(media_ids))
+            .union(
+                select(User.avatar_media_id).where(User.avatar_media_id.in_(media_ids))
+            )
+        )
+        return set(result)
+
+    async def queue_deletion(self, media: Media, now: datetime) -> None:
+        """Retire metadata and queue durable deletion of the original and thumbnails."""
+        self._session.add(
+            MediaObjectDeletion(
+                storage_key=media.storage_key,
+                not_before=max(now, media.upload_expires_at),
+            )
+        )
+        thumbnails = {media.thumbnail_key, f"thumbnails/{media.storage_key}"}
+        self._session.add_all(
+            MediaObjectDeletion(storage_key=key, not_before=now)
+            for key in thumbnails
+            if key and key != media.storage_key
+        )
+        await self._session.delete(media)
+
     async def list_stale_pending(self, *, before: datetime) -> list[Media]:
         """Return PENDING upload records whose TTL has elapsed.
 
@@ -158,10 +199,12 @@ class MediaRepository(BaseRepository[Media]):
             A list of expired Media instances.
         """
         result = await self._session.execute(
-            select(Media).where(
+            select(Media)
+            .where(
                 Media.upload_status == MediaUploadStatus.PENDING,
                 Media.upload_expires_at < before,
             )
+            .with_for_update(skip_locked=True)
         )
         return list(result.scalars().all())
 

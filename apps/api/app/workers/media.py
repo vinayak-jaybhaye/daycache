@@ -185,11 +185,24 @@ async def clean_stale_media(ctx: dict[str, Any]) -> None:
                 pass
             except Exception as exc:
                 logger.warning(
-                    "Failed to delete storage object %s: %s", media.storage_key, exc
+                    "Queued a retry for expired upload %s: %s", media.storage_key, exc
                 )
+                await repo.queue_deletion(media, now)
+                continue
             await db.delete(media)
         await db.commit()
         logger.info("Cleaned %d stale media records.", len(stale))
+
+    # Confirmed uploads stay available for Undo and Redo for a full day.
+    orphans = await repo.list_due_orphans(now - timedelta(hours=24))
+    if orphans:
+        referenced = await repo.referenced_ids([asset.id for asset in orphans])
+        for asset in orphans:
+            if asset.id in referenced:
+                asset.orphaned_at = None
+            else:
+                await repo.queue_deletion(asset, now)
+        await db.commit()
 
     # 2. Sweep stuck processing jobs (mark as FAILED if lost in Redis)
     stuck_threshold = now - timedelta(hours=1)

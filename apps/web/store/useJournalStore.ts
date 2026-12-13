@@ -34,7 +34,8 @@ interface JournalState {
   updateEntry: (
     id: string,
     data: Partial<JournalEntryResponse> & { media_ids?: string[] },
-  ) => Promise<void>;
+    base?: JournalEntryResponse,
+  ) => Promise<JournalEntryResponse>;
   deleteEntry: (id: string) => Promise<void>;
 
   fetchMoods: () => Promise<void>;
@@ -161,7 +162,7 @@ export const useJournalStore = create<JournalState>((set, get) => ({
       set((state) => ({
         entries: { ...state.entries, [entry.id]: entry },
         timeline: [entry.id, ...state.timeline],
-        activeEntryId: entry.id,
+        activeEntryId: state.activeEntryId === "new" ? entry.id : state.activeEntryId,
       }));
       return entry;
     } catch (error) {
@@ -170,9 +171,9 @@ export const useJournalStore = create<JournalState>((set, get) => ({
     }
   },
 
-  updateEntry: async (id, data) => {
+  updateEntry: async (id, data, base) => {
     try {
-      const entry = get().entries[id];
+      const entry = base ?? get().entries[id];
       const rawContent = data.content || entry?.content || "{}";
       const parsedContent = typeof rawContent === "string" ? JSON.parse(rawContent) : rawContent;
       const payload = {
@@ -193,6 +194,7 @@ export const useJournalStore = create<JournalState>((set, get) => ({
         set((state) => ({
           entries: { ...state.entries, [id]: updated },
         }));
+        return updated;
       } catch (err: unknown) {
         if (isAxiosError(err) && err.response?.status === 409) {
           // Indexing also increments the row version. Retry only if the
@@ -216,6 +218,7 @@ export const useJournalStore = create<JournalState>((set, get) => ({
           set((state) => ({
             entries: { ...state.entries, [id]: updatedAgain },
           }));
+          return updatedAgain;
         } else {
           throw err;
         }

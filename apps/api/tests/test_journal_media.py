@@ -458,3 +458,106 @@ async def test_permanent_delete_removes_private_media_and_derived_data(
     assert not await storage.object_exists(detached_key)
     assert await storage.object_exists(shared_key)
     assert not (await db_session.scalars(select(MediaObjectDeletion))).all()
+
+
+@pytest.mark.asyncio
+async def test_editor_upload_undo_redo_and_orphan_cleanup(
+    async_client: AsyncClient,
+    auth_headers: dict[str, str],
+    storage: InMemoryStorage,
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock, patch
+
+    from app.db.models.media import MediaObjectDeletion
+    from app.workers.media import clean_stale_media, delete_queued_media_objects
+
+    entry = await _create_entry(async_client, auth_headers)
+    endpoint = f"/api/v1/entries/{entry['id']}"
+    requested = await async_client.post(
+        f"{endpoint}/media/upload",
+        json={
+            "mime_type": "image/jpeg",
+            "size": 4,
+            "media_type": "image",
+            "filename": "photo.jpg",
+        },
+        headers=auth_headers,
+    )
+    media_id = requested.json()["media_id"]
+    asset = await db_session.get(Media, uuid.UUID(media_id))
+    assert asset is not None
+    key = asset.storage_key
+    await storage.upload(key, b"jpeg", "image/jpeg")
+
+    # A confirmation arriving after Undo leaves no link, but starts the lease.
+    confirmed = await async_client.post(
+        f"{endpoint}/media/{media_id}/confirm?attach=false", headers=auth_headers
+    )
+    assert confirmed.status_code == 200
+    assert confirmed.json()["media"][0]["id"] == media_id
+    assert (await async_client.get(endpoint, headers=auth_headers)).json()[
+        "media"
+    ] == []
+    await db_session.refresh(asset)
+    assert asset.orphaned_at is not None
+
+    context = {"db": db_session, "storage": storage}
+    with patch.object(db_session, "commit", new_callable=AsyncMock):
+        await clean_stale_media(context)
+    assert await storage.object_exists(key)
+
+    async def save(media_ids: list[str]) -> None:
+        nonlocal entry
+        response = await async_client.patch(
+            endpoint,
+            json={"version": entry["version"], "media_ids": media_ids},
+            headers=auth_headers,
+        )
+        assert response.status_code == 200, response.text
+        entry = response.json()
+
+    await save([media_id])
+    await db_session.refresh(asset)
+    assert asset.orphaned_at is None
+    await save([])
+    await db_session.refresh(asset)
+    assert asset.orphaned_at is not None
+
+    # Redo relinks the original upload even if its former deadline was due.
+    asset.orphaned_at = datetime.now(UTC) - timedelta(hours=25)
+    await db_session.flush()
+    await save([media_id])
+    await db_session.refresh(asset)
+    assert asset.orphaned_at is None
+
+    # A trashed entry remains a reference even if a cleanup marker exists.
+    assert (
+        await async_client.delete(endpoint, headers=auth_headers)
+    ).status_code == 204
+    asset.orphaned_at = datetime.now(UTC) - timedelta(hours=25)
+    await db_session.flush()
+    with patch.object(db_session, "commit", new_callable=AsyncMock):
+        await clean_stale_media(context)
+    assert await storage.object_exists(key)
+    assert (
+        await async_client.post(f"{endpoint}/restore", headers=auth_headers)
+    ).status_code == 204
+    entry = (await async_client.get(endpoint, headers=auth_headers)).json()
+
+    # A later Undo gets a new grace period and cleanup survives leaving the editor.
+    await save([])
+    await db_session.refresh(asset)
+    assert asset.orphaned_at is not None
+    assert asset.orphaned_at > datetime.now(UTC) - timedelta(minutes=1)
+    asset.orphaned_at = datetime.now(UTC) - timedelta(hours=25)
+    asset.upload_expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await db_session.flush()
+    with patch.object(db_session, "commit", new_callable=AsyncMock):
+        await clean_stale_media(context)
+        await db_session.flush()
+        assert await db_session.get(Media, uuid.UUID(media_id)) is None
+        assert await db_session.get(MediaObjectDeletion, key) is not None
+        await delete_queued_media_objects(context)
+    assert not await storage.object_exists(key)

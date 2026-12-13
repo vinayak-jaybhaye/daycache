@@ -15,6 +15,7 @@ from app.db.models.journal import Day, JournalEntry
 from app.db.models.mood import EntryMood
 from app.db.models.tag import Tag
 from app.db.repositories.journal import DayRepository, JournalRepository
+from app.db.repositories.media import MediaRepository
 from app.db.repositories.summary import SummaryRepository
 from app.exceptions import ConflictError, GoneError, NotFoundError, UnprocessableError
 from app.modules.journal.schemas import (
@@ -185,8 +186,11 @@ class JournalService:
             from app.db.enums import MediaUploadStatus
             from app.db.models.media import JournalMedia, Media
 
-            media_stmt = select(Media).where(
-                Media.id.in_(data.media_ids), Media.user_id == str(user_id)
+            media_stmt = (
+                select(Media)
+                .where(Media.id.in_(data.media_ids), Media.user_id == user_id)
+                .order_by(Media.id)
+                .with_for_update()
             )
             media_res = await db.execute(media_stmt)
             media_items = media_res.scalars().all()
@@ -428,7 +432,7 @@ class JournalService:
         Returns:
             The updated JournalEntryResponse, title_changed, and content_changed flags.
         """
-        if data.content is not None:
+        if data.content is not None or data.media_ids is not None:
             await SummaryRepository(db).lock_journal_inputs(user_id)
         day_repo = DayRepository(db)
 
@@ -504,46 +508,50 @@ class JournalService:
             from app.db.enums import MediaUploadStatus
             from app.db.models.media import JournalMedia, Media
 
-            # Reconcile links only. Undo and other entries can still reference the asset.
             link_stmt = select(JournalMedia).where(
-                JournalMedia.journal_entry_id == str(entry.id)
+                JournalMedia.journal_entry_id == entry.id
             )
-            current_links = (await db.execute(link_stmt)).scalars().all()
-
-            # Clear existing links
-            for link in current_links:
-                await db.delete(link)
-            await db.flush()
-
-            # Create new links
-            if data.media_ids:
-                media_stmt = select(Media).where(
-                    Media.id.in_(data.media_ids), Media.user_id == str(user_id)
-                )
-                media_res = await db.execute(media_stmt)
-                media_items = media_res.scalars().all()
-                if len(media_items) != len(data.media_ids):
-                    found_ids = {m.id for m in media_items}
-                    for media_id in data.media_ids:
-                        if media_id not in found_ids:
-                            raise NotFoundError(
-                                f"Media asset with ID '{media_id}' not found."
-                            )
-
-                media_map = {m.id: m for m in media_items}
-                for pos, media_id in enumerate(data.media_ids):
-                    media_item = media_map[media_id]
-                    if media_item.upload_status != MediaUploadStatus.UPLOADED:
-                        raise UnprocessableError(
-                            f"Media asset with ID '{media_id}' is not uploaded yet."
-                        )
-
-                    j_media = JournalMedia(
-                        journal_entry_id=str(entry.id),
-                        media_id=str(media_id),
-                        position=pos,
+            current_links = {
+                UUID(str(link.media_id)): link
+                for link in (await db.scalars(link_stmt)).all()
+            }
+            desired_ids = list(dict.fromkeys(data.media_ids))
+            touched = set(current_links).union(desired_ids)
+            media_items = {
+                media.id: media
+                for media in (
+                    await db.scalars(
+                        select(Media)
+                        .where(Media.id.in_(touched), Media.user_id == user_id)
+                        .order_by(Media.id)
+                        .with_for_update()
                     )
-                    db.add(j_media)
+                ).all()
+            }
+
+            for media_id in desired_ids:
+                media = media_items.get(media_id)
+                if media is None:
+                    raise NotFoundError(f"Media asset with ID '{media_id}' not found.")
+                if media.upload_status != MediaUploadStatus.UPLOADED:
+                    raise UnprocessableError(
+                        f"Media asset with ID '{media_id}' is not uploaded yet."
+                    )
+
+            for position, media_id in enumerate(desired_ids):
+                link = current_links.pop(media_id, None)
+                if link is None:
+                    db.add(
+                        JournalMedia(
+                            journal_entry_id=str(entry.id),
+                            media_id=str(media_id),
+                            position=position,
+                        )
+                    )
+                else:
+                    link.position = position
+            for link in current_links.values():
+                await db.delete(link)
 
         # 5. Flush and verify StaleDataErrors
         try:
@@ -629,8 +637,7 @@ class JournalService:
         """Permanently remove a trashed entry and queue cleanup of its private media."""
         from sqlalchemy import or_
 
-        from app.db.models.media import JournalMedia, Media, MediaObjectDeletion
-        from app.db.models.user import User
+        from app.db.models.media import JournalMedia, Media
 
         summary_repo = SummaryRepository(db)
         await summary_repo.lock_journal_inputs(user_id)
@@ -682,36 +689,12 @@ class JournalService:
 
         # A competing attachment or avatar update must finish before the lock
         # above. Check references again after the deleted entry's links are gone.
-        still_linked = set(
-            await db.scalars(
-                select(JournalMedia.media_id)
-                .where(JournalMedia.media_id.in_(asset_ids))
-                .union(
-                    select(User.avatar_media_id).where(
-                        User.avatar_media_id.in_(asset_ids)
-                    )
-                )
-            )
-        )
+        media_repo = MediaRepository(db)
+        still_linked = await media_repo.referenced_ids(asset_ids)
         now = datetime.now(UTC)
         for media in assets:
-            if media.id in still_linked:
-                continue
-            # Previously issued presigned PUTs can outlive a database row.
-            # Wait for the upload window before deleting the original object.
-            db.add(
-                MediaObjectDeletion(
-                    storage_key=media.storage_key,
-                    not_before=max(now, media.upload_expires_at),
-                )
-            )
-            thumbnails = {media.thumbnail_key, f"thumbnails/{media.storage_key}"}
-            db.add_all(
-                MediaObjectDeletion(storage_key=key, not_before=now)
-                for key in thumbnails
-                if key and key != media.storage_key
-            )
-            await db.delete(media)
+            if media.id not in still_linked:
+                await media_repo.queue_deletion(media, now)
 
         await db.flush()
 
@@ -1033,6 +1016,8 @@ class JournalService:
         user_id: UUID,
         entry_id: UUID,
         media_id: UUID,
+        *,
+        attach: bool = True,
     ) -> JournalEntryResponse:
         # 1. Verify entry ownership
         entry_repo = JournalRepository(db)
@@ -1044,9 +1029,10 @@ class JournalService:
         from sqlalchemy import func
 
         from app.db.enums import MediaProcessingStatus, MediaUploadStatus
-        from app.db.models.media import JournalMedia, Media
+        from app.db.models.media import JournalMedia
+        from app.modules.media.service import MediaService
 
-        media = await db.get(Media, media_id)
+        media = await MediaRepository(db).get_by_id(media_id, for_update=True)
         if media is None or str(media.user_id) != str(user_id):
             raise NotFoundError("Media not found.")
 
@@ -1069,29 +1055,30 @@ class JournalService:
             media.processing_status = MediaProcessingStatus.PENDING
             await db.flush()
 
-        # 3. Check if link already exists
-        link_stmt = select(JournalMedia).where(
-            JournalMedia.journal_entry_id == str(entry_id),
-            JournalMedia.media_id == str(media_id),
-        )
-        link_res = await db.execute(link_stmt)
-        existing_link = link_res.scalar_one_or_none()
-
-        if not existing_link:
-            # Determine next available position
-            pos_stmt = select(func.coalesce(func.max(JournalMedia.position), -1)).where(
-                JournalMedia.journal_entry_id == str(entry_id)
+        if attach:
+            # 3. Check if link already exists
+            link_stmt = select(JournalMedia).where(
+                JournalMedia.journal_entry_id == str(entry_id),
+                JournalMedia.media_id == str(media_id),
             )
-            max_pos = await db.scalar(pos_stmt)
-            next_pos = (max_pos or 0) + 1 if max_pos is not None else 0
+            link_res = await db.execute(link_stmt)
+            existing_link = link_res.scalar_one_or_none()
 
-            new_link = JournalMedia(
-                journal_entry_id=str(entry_id),
-                media_id=str(media_id),
-                position=next_pos,
-            )
-            db.add(new_link)
-            await db.flush()
+            if not existing_link:
+                # Determine next available position
+                pos_stmt = select(
+                    func.coalesce(func.max(JournalMedia.position), -1)
+                ).where(JournalMedia.journal_entry_id == str(entry_id))
+                max_pos = await db.scalar(pos_stmt)
+                next_pos = (max_pos or 0) + 1 if max_pos is not None else 0
+
+                new_link = JournalMedia(
+                    journal_entry_id=str(entry_id),
+                    media_id=str(media_id),
+                    position=next_pos,
+                )
+                db.add(new_link)
+                await db.flush()
 
         await db.refresh(entry)
 
@@ -1099,6 +1086,11 @@ class JournalService:
         media_responses = await JournalService._build_media_list(
             db, storage, settings, entry.id
         )
+
+        if not attach and not any(asset.id == media_id for asset in media_responses):
+            media_responses.append(
+                await MediaService.build_status_response(media, storage, settings)
+            )
 
         return JournalEntryResponse(
             id=entry.id,
@@ -1135,7 +1127,7 @@ class JournalService:
     ) -> None:
         # 1. Verify entry ownership
         entry_repo = JournalRepository(db)
-        entry = await entry_repo.get_entry_by_id(entry_id, user_id)
+        entry = await entry_repo.get_entry_by_id(entry_id, user_id, for_update=True)
         if entry is None:
             raise NotFoundError("Journal entry not found.")
 
@@ -1151,7 +1143,9 @@ class JournalService:
         if not link:
             raise NotFoundError("Media association not found on this entry.")
 
-        # Delete physical S3 files and the media database record cleanly to prevent stale media
+        # Detach this entry first so other journal and avatar links survive.
         from app.modules.media.service import MediaService
 
-        await MediaService.delete_media_by_id(db, storage, media_id)
+        await db.delete(link)
+        await db.flush()
+        await MediaService.delete_unreferenced_media(db, storage, media_id)

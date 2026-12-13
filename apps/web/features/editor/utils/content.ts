@@ -25,7 +25,8 @@ export function normalizeEditorContent(
 }
 
 export function prepareContentForSave(content: JSONContent): JSONContent {
-  return pruneNode(content) ?? EMPTY_DOCUMENT;
+  const document = pruneNode(content);
+  return document?.content?.length ? document : EMPTY_DOCUMENT;
 }
 
 export function extractMediaIds(content: JSONContent): string[] {
