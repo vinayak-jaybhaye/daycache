@@ -4,10 +4,6 @@ Mark an item complete after its implementation and verification are finished. Re
 
 ## Open work
 
-### Trash and media
-
-- [ ] **Expire Trash entries after 30 days.** Reuse the permanent-delete path so expiration removes the same database records and queues the same media cleanup as manual deletion.
-
 ### AI and privacy
 
 - [ ] **Decide how to handle saved Recall answers.** Existing answers and source snippets can contain text from entries later moved to Trash or permanently deleted. Decide what to show in chat history and what to include in future prompts.
@@ -25,3 +21,4 @@ Mark an item complete after its implementation and verification are finished. Re
 - [x] **Add manual permanent deletion** (`ad449e2`). Delete the entry, chunks, embeddings, and affected summary data. Queue storage cleanup for private media and preserve files still referenced by other entries or avatars.
 - [x] **Clean up orphaned photos after Undo or removal** (`d0d0491`). Confirm uploads separately from attaching them. Keep detached photos for 24 hours, recheck journal and avatar references, then queue unused files for deletion.
 - [x] **Protect edits when leaving the editor** (`d0d0491`). Flush autosave before in-app navigation and keep a recoverable local draft until the API acknowledges it. Surface conflicting edits without overwriting the saved version automatically.
+- [x] **Expire Trash entries after 30 days** (`9b3d9f3`). The media worker checks on startup and hourly, then uses the same purge and storage cleanup as manual deletion.
