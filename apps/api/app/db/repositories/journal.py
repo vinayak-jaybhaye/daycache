@@ -196,6 +196,19 @@ class JournalRepository(BaseRepository[JournalEntry]):
         result = await self._session.execute(stmt)
         return result.mappings().all()
 
+    async def list_expired_trash(
+        self, cutoff: datetime, limit: int
+    ) -> Sequence[tuple[UUID, UUID]]:
+        """Find the oldest expiration candidates without locking entries."""
+        result = await self._session.execute(
+            select(Day.user_id, JournalEntry.id)
+            .join(Day, Day.id == JournalEntry.day_id)
+            .where(JournalEntry.deleted_at <= cutoff)
+            .order_by(JournalEntry.deleted_at, JournalEntry.id)
+            .limit(limit)
+        )
+        return result.tuples().all()
+
     async def set_entry_deleted_at(
         self, user_id: UUID, entry_id: UUID, deleted_at: datetime | None
     ) -> bool:

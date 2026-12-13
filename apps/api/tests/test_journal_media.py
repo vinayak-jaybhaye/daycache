@@ -298,11 +298,13 @@ async def test_trashed_entry_retains_media_after_restore(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("automatic", [False, True], ids=["manual", "expired"])
 async def test_permanent_delete_removes_private_media_and_derived_data(
     async_client: AsyncClient,
     auth_headers: dict[str, str],
     storage: InMemoryStorage,
     db_session: AsyncSession,
+    automatic: bool,
 ) -> None:
     from datetime import UTC, datetime, timedelta
     from unittest.mock import AsyncMock, patch
@@ -312,7 +314,7 @@ async def test_permanent_delete_removes_private_media_and_derived_data(
     from app.db.enums import SummaryScope
     from app.db.models import Day, Embedding, JournalChunk, JournalEntry, Summary
     from app.db.models.media import MediaObjectDeletion
-    from app.workers.media import delete_queued_media_objects
+    from app.workers.media import delete_queued_media_objects, expire_trashed_entries
 
     entry = await _create_entry(async_client, auth_headers)
     survivor = await _create_entry(async_client, auth_headers)
@@ -409,8 +411,30 @@ async def test_permanent_delete_removes_private_media_and_derived_data(
     assert (
         await async_client.delete(endpoint, headers=auth_headers)
     ).status_code == 204
-    purge = await async_client.delete(f"{endpoint}/permanent", headers=auth_headers)
-    assert purge.status_code == 204, purge.text
+    if automatic:
+        newer = await _create_entry(async_client, auth_headers)
+        newer_endpoint = f"/api/v1/entries/{newer['id']}"
+        assert (
+            await async_client.delete(newer_endpoint, headers=auth_headers)
+        ).status_code == 204
+        await db_session.execute(
+            update(JournalEntry)
+            .where(JournalEntry.id == entry_id)
+            .values(deleted_at=datetime.now(UTC) - timedelta(days=30, seconds=1))
+        )
+        with patch.object(db_session, "commit", new_callable=AsyncMock):
+            await expire_trashed_entries({"db": db_session, "storage": storage})
+        trash_ids = [
+            item["id"]
+            for item in (
+                await async_client.get("/api/v1/entries/trash", headers=auth_headers)
+            ).json()["items"]
+        ]
+        assert newer["id"] in trash_ids
+        assert entry_id not in trash_ids
+    else:
+        purge = await async_client.delete(f"{endpoint}/permanent", headers=auth_headers)
+        assert purge.status_code == 204, purge.text
     assert (
         await async_client.post(f"{endpoint}/restore", headers=auth_headers)
     ).status_code == 404
@@ -561,3 +585,59 @@ async def test_editor_upload_undo_redo_and_orphan_cleanup(
         assert await db_session.get(MediaObjectDeletion, key) is not None
         await delete_queued_media_objects(context)
     assert not await storage.object_exists(key)
+
+
+@pytest.mark.asyncio
+async def test_expiration_rechecks_restored_and_retrashed_entries(
+    async_client: AsyncClient,
+    auth_headers: dict[str, str],
+    storage: InMemoryStorage,
+    db_session: AsyncSession,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock, patch
+
+    from sqlalchemy import update
+
+    from app.db.models import Day, JournalEntry
+    from app.db.repositories.journal import JournalRepository
+    from app.workers.media import expire_trashed_entries
+
+    entry = await _create_entry(async_client, auth_headers)
+    endpoint = f"/api/v1/entries/{entry['id']}"
+    assert (
+        await async_client.delete(endpoint, headers=auth_headers)
+    ).status_code == 204
+    await db_session.execute(
+        update(JournalEntry)
+        .where(JournalEntry.id == entry["id"])
+        .values(deleted_at=datetime.now(UTC) - timedelta(days=31))
+    )
+    day = await db_session.get(Day, uuid.UUID(entry["day_id"]))
+    assert day is not None
+    listed = await JournalRepository(db_session).list_expired_trash(
+        datetime.now(UTC) - timedelta(days=30), 100
+    )
+    assert listed == [(day.user_id, uuid.UUID(entry["id"]))]
+
+    assert (
+        await async_client.post(f"{endpoint}/restore", headers=auth_headers)
+    ).status_code == 204
+    context = {"db": db_session, "storage": storage}
+    with (
+        patch.object(
+            JournalRepository, "list_expired_trash", new=AsyncMock(return_value=listed)
+        ),
+        patch.object(db_session, "rollback", new_callable=AsyncMock),
+    ):
+        await expire_trashed_entries(context)
+        assert (
+            await async_client.get(endpoint, headers=auth_headers)
+        ).status_code == 200
+
+        assert (
+            await async_client.delete(endpoint, headers=auth_headers)
+        ).status_code == 204
+        await expire_trashed_entries(context)
+        in_trash = await async_client.get("/api/v1/entries/trash", headers=auth_headers)
+        assert [item["id"] for item in in_trash.json()["items"]] == [entry["id"]]

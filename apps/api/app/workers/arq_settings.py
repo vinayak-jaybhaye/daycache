@@ -33,6 +33,7 @@ from app.workers.embedding import process_journal_entry_embeddings
 from app.workers.media import (
     clean_stale_media,
     delete_queued_media_objects,
+    expire_trashed_entries,
     process_media,
 )
 
@@ -79,6 +80,7 @@ class MediaWorkerSettings:
     queue_name = "media_processing_queue"
     cron_jobs: ClassVar = [
         cron(delete_queued_media_objects, second=0, run_at_startup=True),
+        cron(expire_trashed_entries, minute=0, run_at_startup=True),
         cron(
             clean_stale_media,
             # Run every 10 minutes.

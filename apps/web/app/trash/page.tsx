@@ -96,7 +96,7 @@ export default function TrashPage() {
           Trash
         </h1>
         <p className="mt-3 text-sm text-[var(--text-muted)]">
-          Restore entries to put them back in your journal.
+          Entries in Trash are eligible for permanent deletion after 30 days.
         </p>
       </header>
 

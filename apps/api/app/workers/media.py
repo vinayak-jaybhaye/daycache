@@ -25,7 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.enums import MediaProcessingStatus, MediaType, MediaUploadStatus
 from app.db.models.media import MediaObjectDeletion
+from app.db.repositories.journal import JournalRepository
 from app.db.repositories.media import MediaRepository
+from app.exceptions import NotFoundError
+from app.modules.journal.service import JournalService
 from app.storage.base import StorageBackend
 
 logger = logging.getLogger(__name__)
@@ -157,6 +160,24 @@ async def delete_queued_media_objects(ctx: dict[str, Any]) -> None:
         else:
             await db.delete(pending)
     await db.commit()
+
+
+async def expire_trashed_entries(ctx: dict[str, Any]) -> None:
+    """Purge up to 100 entries that have been in Trash for at least 30 days."""
+    db: AsyncSession = ctx["db"]
+    cutoff = datetime.now(UTC) - timedelta(days=30)
+    candidates = await JournalRepository(db).list_expired_trash(cutoff, limit=100)
+    for user_id, entry_id in candidates:
+        try:
+            # Purge acquires the same locks as Restore and checks the deadline
+            # again in case this candidate was restored or trashed again.
+            await JournalService.purge_entry(db, user_id, entry_id, expired_by=cutoff)
+            await db.commit()
+        except NotFoundError:
+            await db.rollback()
+        except Exception:
+            await db.rollback()
+            logger.exception("Failed to expire journal entry %s", entry_id)
 
 
 async def clean_stale_media(ctx: dict[str, Any]) -> None:

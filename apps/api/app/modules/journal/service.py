@@ -633,7 +633,13 @@ class JournalService:
             raise NotFoundError("Trashed journal entry not found.")
 
     @staticmethod
-    async def purge_entry(db: AsyncSession, user_id: UUID, entry_id: UUID) -> None:
+    async def purge_entry(
+        db: AsyncSession,
+        user_id: UUID,
+        entry_id: UUID,
+        *,
+        expired_by: datetime | None = None,
+    ) -> None:
         """Permanently remove a trashed entry and queue cleanup of its private media."""
         from sqlalchemy import or_
 
@@ -642,18 +648,19 @@ class JournalService:
         summary_repo = SummaryRepository(db)
         await summary_repo.lock_journal_inputs(user_id)
 
-        day = (
-            await db.execute(
-                select(Day.id, Day.date)
-                .join(JournalEntry, JournalEntry.day_id == Day.id)
-                .where(
-                    Day.user_id == user_id,
-                    JournalEntry.id == entry_id,
-                    JournalEntry.deleted_at.is_not(None),
-                )
-                .with_for_update(of=JournalEntry)
+        stmt = (
+            select(Day.id, Day.date)
+            .join(JournalEntry, JournalEntry.day_id == Day.id)
+            .where(
+                Day.user_id == user_id,
+                JournalEntry.id == entry_id,
+                JournalEntry.deleted_at.is_not(None),
             )
-        ).one_or_none()
+            .with_for_update(of=JournalEntry)
+        )
+        if expired_by is not None:
+            stmt = stmt.where(JournalEntry.deleted_at <= expired_by)
+        day = (await db.execute(stmt)).one_or_none()
         if day is None:
             raise NotFoundError("Trashed journal entry not found.")
 
