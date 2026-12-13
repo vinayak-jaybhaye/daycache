@@ -4,7 +4,16 @@
  */
 
 import React, { useState, useRef } from "react";
-import { Undo, Redo, Image as ImageIcon, HelpCircle } from "lucide-react";
+import {
+  Undo,
+  Redo,
+  Image as ImageIcon,
+  HelpCircle,
+  Bold,
+  Italic,
+  List,
+  Heading2,
+} from "lucide-react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { ToolbarButton } from "./ToolbarButton";
 import { ToolbarDivider } from "./ToolbarDivider";
@@ -20,6 +29,7 @@ interface FloatingToolbarProps {
 
   /** CSS classes for custom positioning */
   className?: string;
+  inline?: boolean;
 }
 
 /**
@@ -30,10 +40,18 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   editor,
   onImageUpload,
   className = "",
+  inline = false,
 }) => {
   const history = useEditorState({
     editor,
-    selector: ({ editor }) => ({ undo: editor.can().undo(), redo: editor.can().redo() }),
+    selector: ({ editor }) => ({
+      undo: editor.can().undo(),
+      redo: editor.can().redo(),
+      bold: editor.isActive("bold"),
+      italic: editor.isActive("italic"),
+      bulletList: editor.isActive("bulletList"),
+      heading: editor.isActive("heading", { level: 2 }),
+    }),
   });
   const [showHints, setShowHints] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -43,10 +61,16 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   });
 
   return (
-    <div ref={containerRef}>
+    <div ref={containerRef} className={inline ? "journal-tools" : undefined}>
       {/* Floating toolbar */}
       <div
-        className={`fixed right-6 bottom-6 z-45 flex gap-1 rounded-lg border border-[var(--border-soft)] bg-[var(--card-bg)] p-1 shadow-lg backdrop-blur-sm ${className}`}
+        role="group"
+        aria-label="Writing tools"
+        className={
+          inline
+            ? "journal-tool-row"
+            : `fixed right-6 bottom-6 z-45 flex gap-1 rounded-lg border border-[var(--border-soft)] bg-[var(--card-bg)] p-1 shadow-lg backdrop-blur-sm ${className}`
+        }
       >
         <ToolbarButton
           onClick={() => editor.chain().focus().undo().run()}
@@ -68,11 +92,50 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
 
         <ToolbarDivider />
 
+        {inline && (
+          <>
+            <ToolbarButton
+              title="Bold text"
+              isActive={history.bold}
+              onClick={() => editor.chain().focus().toggleBold().run()}
+            >
+              <Bold size={16} />
+            </ToolbarButton>
+            <ToolbarButton
+              title="Italic text"
+              isActive={history.italic}
+              onClick={() => editor.chain().focus().toggleItalic().run()}
+            >
+              <Italic size={16} />
+            </ToolbarButton>
+            <ToolbarButton
+              title="Section heading"
+              isActive={history.heading}
+              onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+            >
+              <Heading2 size={17} />
+            </ToolbarButton>
+            <ToolbarButton
+              title="Bulleted list"
+              isActive={history.bulletList}
+              onClick={() => editor.chain().focus().toggleBulletList().run()}
+            >
+              <List size={17} />
+            </ToolbarButton>
+            <ToolbarDivider />
+          </>
+        )}
         <ToolbarButton onClick={onImageUpload} title="Upload image (Ctrl+Shift+I)" size="md">
-          <ImageIcon size={18} />
+          <ImageIcon size={17} />
+          {inline && <span className="hidden sm:inline">Image</span>}
         </ToolbarButton>
 
-        <ToolbarDivider />
+        {!inline && <ToolbarDivider />}
+        {inline && (
+          <span className="journal-slash-hint">
+            <kbd>/</kbd> for blocks
+          </span>
+        )}
 
         <ToolbarButton
           onClick={() => setShowHints(!showHints)}
@@ -85,7 +148,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
       </div>
 
       {/* Keyboard hints popover */}
-      <div className="fixed right-6 bottom-20 z-50">
+      <div className={inline ? "journal-keyboard-popover" : "fixed right-6 bottom-20 z-50"}>
         <KeyboardHints isOpen={showHints} onClose={() => setShowHints(false)} mode="popover" />
       </div>
     </div>

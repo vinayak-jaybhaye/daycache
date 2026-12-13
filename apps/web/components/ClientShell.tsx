@@ -28,7 +28,7 @@ export function ClientShell({ children }: { children: React.ReactNode }) {
   }, [isAuthenticated, fetchEntries, fetchMoods]);
 
   return (
-    <div className="relative flex min-h-screen w-full overflow-x-hidden bg-[var(--bg-color)]">
+    <div className="app-shell relative flex min-h-screen w-full overflow-x-hidden bg-[var(--bg-color)]">
       {isAuthenticated && <Sidebar />}
       <div
         className={`relative flex flex-1 flex-col transition-all duration-300 ${

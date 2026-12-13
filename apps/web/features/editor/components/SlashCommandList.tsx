@@ -46,6 +46,7 @@ export const SlashCommandList = forwardRef<SlashCommandListRef, SlashCommandList
 
     useImperativeHandle(ref, () => ({
       onKeyDown: ({ event }) => {
+        if (items.length === 0) return false;
         if (event.key === "ArrowUp") {
           setSelectedIndex((prevIndex) => (prevIndex + items.length - 1) % items.length);
           return true;
@@ -84,12 +85,12 @@ export const SlashCommandList = forwardRef<SlashCommandListRef, SlashCommandList
     return (
       <div
         ref={scrollContainerRef}
-        className="z-50 flex max-h-[300px] w-72 flex-col gap-1 overflow-y-auto rounded-xl border border-[var(--border-soft)] bg-[var(--card-bg)] p-2 shadow-lg backdrop-blur-md"
+        className="z-50 flex max-h-[min(24rem,55vh)] w-[min(20rem,calc(100vw-2rem))] flex-col gap-2 overflow-y-auto rounded-xl border border-[var(--border-soft)] bg-[var(--card-bg)] p-1.5 shadow-[0_18px_48px_-18px_rgb(0_0_0/0.32)]"
         style={{ scrollbarWidth: "thin" }}
       >
         {groupKeys.map((group) => (
           <div key={group} className="flex flex-col">
-            <div className="px-2 py-1.5 text-xs font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+            <div className="px-2 pt-1 pb-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
               {GROUP_LABELS[group]}
             </div>
             {groups[group].map((item) => {
@@ -109,7 +110,7 @@ export const SlashCommandList = forwardRef<SlashCommandListRef, SlashCommandList
                   onClick={() => enabled && command(item)}
                   onMouseEnter={() => setSelectedIndex(currentIndex)}
                 >
-                  <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[var(--bg-color)] text-[var(--ink-color)] shadow-sm">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--border-soft)] bg-[var(--card-bg)] text-[var(--ink-color)]">
                     {item.icon}
                   </div>
                   <div className="flex flex-1 flex-col justify-center overflow-hidden">

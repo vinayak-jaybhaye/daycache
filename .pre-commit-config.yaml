@@ -36,7 +36,7 @@ repos:
     hooks:
       - id: prettier
         name: prettier
-        language: node
+        language: system
         entry: bash -c 'cd apps/web && pnpm exec prettier --write .'
         pass_filenames: false
 
@@ -47,7 +47,7 @@ repos:
     hooks:
       - id: eslint
         name: eslint
-        language: node
+        language: system
         entry: bash -c 'cd apps/web && pnpm exec eslint --max-warnings 0 .'
         pass_filenames: false
 
@@ -58,7 +58,7 @@ repos:
     hooks:
       - id: tsc
         name: typescript-check
-        language: node
+        language: system
         entry: bash -c 'cd apps/web && pnpm exec tsc --noEmit'
         pass_filenames: false
 

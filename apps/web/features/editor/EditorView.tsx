@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "framer-motion";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Trash2, MoreVertical, Cloud, Loader2 } from "lucide-react";
+import { ArrowLeft, CalendarDays, Check, Loader2, MoreHorizontal, Trash2 } from "lucide-react";
 import { useJournalStore } from "@/store/useJournalStore";
 import { useUserStore } from "@/store/useUserStore";
 import { EditorContent } from "@tiptap/react";
@@ -18,6 +18,7 @@ import { useEditorCore } from "./hooks/useEditorCore";
 import { useEditorShortcuts } from "./hooks/useEditorShortcuts";
 
 import { useOnClickOutside } from "@/hooks/useOnClickOutside";
+import { saveBeforeLeaving } from "./utils/editorNavigation";
 
 /**
  * Maps a backend MediaStatusResponse to our internal MediaMetadata.
@@ -108,7 +109,7 @@ export const EditorView = () => {
 
   const editor = useEditorCore({
     fontClass,
-    placeholder: "Start writing... Type '/' for commands",
+    placeholder: "Start writing…",
     mediaResolver: resolver,
     onImageUpload: () => mediaUploadRef.current?.triggerFilePicker(),
     handlePaste: (view: unknown, event: ClipboardEvent) =>
@@ -168,154 +169,161 @@ export const EditorView = () => {
   }, [entry, isMovingToTrash, deleteEntry, flush, router]);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 20 }}
-      transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
-      className="hide-scrollbar absolute inset-0 z-50 min-h-screen w-full overflow-y-auto bg-[var(--bg-color)] px-4 pt-20 pb-24 sm:px-6 sm:pt-24 sm:pb-32 md:px-12"
-    >
-      {/* Header */}
-      <div className="pointer-events-none fixed top-4 right-4 left-4 z-50 flex items-center justify-between sm:top-8 sm:right-8 sm:left-8"></div>
+    <main className="journal-workspace min-h-screen">
+      <header className="journal-topbar">
+        <Link
+          href="/"
+          className="journal-back"
+          onNavigate={(event) => {
+            event.preventDefault();
+            void saveBeforeLeaving().then((canLeave) => {
+              if (canLeave) router.push("/");
+            });
+          }}
+        >
+          <ArrowLeft size={16} aria-hidden="true" />
+          Journal
+        </Link>
+        <div className="flex min-w-0 items-center gap-3">
+          {ready && !recovery && (
+            <div className="journal-save-status" data-status={status} aria-live="polite">
+              {status === "saving" && <Loader2 size={14} className="animate-spin" />}
+              {status === "saved" && <Check size={14} aria-hidden="true" />}
+              <span>
+                {
+                  {
+                    saved: "Saved",
+                    unsaved: "Unsaved",
+                    saving: "Saving…",
+                    failed: "Save failed",
+                    conflict: "Changed elsewhere",
+                  }[status]
+                }
+              </span>
+              {(status === "failed" || status === "conflict") && (
+                <button type="button" className="journal-text-action" onClick={() => void retry()}>
+                  {status === "conflict" ? "Review save" : "Retry"}
+                </button>
+              )}
+            </div>
+          )}
+          {entry && (
+            <div
+              className="relative"
+              ref={menuRef}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setIsMenuOpen(false);
+              }}
+            >
+              <button
+                type="button"
+                aria-label="Entry actions"
+                aria-expanded={isMenuOpen}
+                onClick={() => setIsMenuOpen((open) => !open)}
+                className="journal-menu-trigger"
+              >
+                <MoreHorizontal size={20} />
+              </button>
+              {isMenuOpen && (
+                <div className="journal-entry-menu">
+                  <div className="journal-entry-menu-meta">
+                    <span>Words</span>
+                    <span>{entry.word_count ?? 0}</span>
+                    <span>Created</span>
+                    <span>
+                      {new Intl.DateTimeFormat("en-US", { dateStyle: "medium" }).format(
+                        new Date(entry.created_at),
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      void moveToTrash();
+                    }}
+                    disabled={isMovingToTrash}
+                    className="journal-trash-action"
+                  >
+                    <Trash2 size={15} aria-hidden="true" /> Move to Trash
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </header>
 
-      {/* Content */}
-      <div className="mx-auto w-full max-w-3xl">
+      <article className="journal-sheet" aria-label="Journal editor">
         {trashError && (
-          <p role="alert" className="mb-4 text-sm text-red-600">
+          <p role="alert" className="journal-notice mb-6 text-red-700 dark:text-red-400">
             Could not move the entry to Trash. Save your changes and try again.
           </p>
         )}
-        <div className="mb-8 flex flex-wrap items-center gap-2 font-sans text-xs tracking-widest text-[var(--text-muted)] uppercase sm:mb-12 sm:gap-4">
-          <span className="flex items-center gap-2">
+
+        <div className="journal-date">
+          <CalendarDays size={15} strokeWidth={1.7} aria-hidden="true" />
+          <time dateTime={entry?.date}>
             {new Intl.DateTimeFormat("en-US", {
+              weekday: "long",
               month: "long",
               day: "numeric",
               year: "numeric",
+              timeZone: entry?.date ? "UTC" : undefined,
             }).format(entryDate)}
-          </span>
-          <div className="flex flex-1 items-center justify-end gap-1">
-            {ready && !recovery && (
-              <div
-                className="flex h-8 items-center gap-2 text-[var(--text-muted)]"
-                aria-live="polite"
-              >
-                {status === "saving" && <Loader2 size={16} className="animate-spin" />}
-                {status === "saved" && <Cloud size={16} aria-hidden="true" />}
-                <span>
-                  {
-                    {
-                      saved: "Saved",
-                      unsaved: "Unsaved",
-                      saving: "Saving…",
-                      failed: "Save failed",
-                      conflict: "Changed elsewhere",
-                    }[status]
-                  }
-                </span>
-                {(status === "failed" || status === "conflict") && (
-                  <button
-                    type="button"
-                    className="px-2 py-1 text-[var(--ink-color)] underline"
-                    onClick={() => void retry()}
-                  >
-                    {status === "conflict" ? "Review save" : "Retry"}
-                  </button>
-                )}
-              </div>
-            )}
-
-            {entry && (
-              <div className="relative" ref={menuRef}>
-                <button
-                  aria-label="Entry actions"
-                  aria-expanded={isMenuOpen}
-                  onClick={() => setIsMenuOpen(!isMenuOpen)}
-                  className={`flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-color)] transition-colors hover:bg-[var(--border-soft)] ${isMenuOpen ? "bg-[var(--border-soft)]" : ""}`}
-                >
-                  <MoreVertical size={16} />
-                </button>
-
-                {isMenuOpen && (
-                  <div className="absolute top-full right-0 z-50 mt-2 w-64 rounded-xl border border-[var(--border-soft)] bg-[var(--card-bg)] p-2 shadow-xl backdrop-blur-md">
-                    <div className="mb-2 border-b border-[var(--border-soft)] px-3 pt-2 pb-2">
-                      <p className="font-sans text-[10px] tracking-widest text-[var(--text-muted)] uppercase">
-                        Entry Details
-                      </p>
-                      <div className="mt-2 space-y-1 font-serif text-sm text-[var(--ink-color)] lowercase normal-case">
-                        <p className="flex justify-between">
-                          <span className="text-[var(--text-muted)]">Words:</span>
-                          <span>{entry.word_count || 0}</span>
-                        </p>
-                        <p className="flex justify-between">
-                          <span className="text-[var(--text-muted)]">Created:</span>
-                          <span>
-                            {new Intl.DateTimeFormat("en-US", {
-                              dateStyle: "short",
-                              timeStyle: "short",
-                            }).format(new Date(entry.created_at))}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => {
-                        setIsMenuOpen(false);
-                        void moveToTrash();
-                      }}
-                      disabled={isMovingToTrash}
-                      className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left font-serif text-sm text-red-500 normal-case transition-colors hover:bg-red-500/10 dark:text-red-400"
-                    >
-                      <Trash2 size={16} /> Move to Trash
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          </time>
         </div>
 
-        {/* Title Input */}
-        <input
-          type="text"
-          value={title}
-          onChange={(e) => changeTitle(e.target.value)}
-          disabled={!ready || Boolean(recovery)}
+        <textarea
+          aria-label="Entry title"
           placeholder="Entry title"
-          className={`mb-4 w-full border-none bg-transparent font-serif text-3xl text-[var(--ink-color)] outline-none placeholder:text-[var(--text-muted)] placeholder:opacity-50 sm:mb-6 sm:text-4xl md:text-5xl`}
+          rows={1}
+          value={title}
+          onChange={(event) => changeTitle(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              editor?.commands.focus("start");
+            }
+          }}
+          disabled={!ready || Boolean(recovery)}
+          className="journal-title"
         />
 
         {recovery && (
-          <div className="mb-6 rounded-lg border border-[var(--border-soft)] bg-[var(--card-bg)] p-4 text-sm">
+          <div className="journal-notice mb-6" role="status">
             <p>
               {recovery.conflicted
                 ? "This entry changed since the draft was saved. Review the current entry before replacing it."
                 : "You have a draft with edits that weren’t saved."}
             </p>
-            <div className="mt-2 flex gap-4">
-              <button type="button" className="underline" onClick={() => resolveRecovery(true)}>
+            <div className="mt-3 flex flex-wrap gap-3">
+              <button
+                type="button"
+                className="journal-text-action"
+                onClick={() => resolveRecovery(true)}
+              >
                 Recover draft
               </button>
-              <button type="button" className="underline" onClick={() => resolveRecovery(false)}>
+              <button
+                type="button"
+                className="journal-text-action"
+                onClick={() => resolveRecovery(false)}
+              >
                 Discard draft
               </button>
             </div>
           </div>
         )}
 
-        {/* Notion-style Properties */}
-        {entry && activeEntryId && activeEntryId !== "new" && (
-          <EditorProperties entryId={activeEntryId} />
+        {entry && <EditorProperties entryId={entry.id} />}
+
+        {editor && ready && !recovery && (
+          <FloatingToolbar editor={editor} onImageUpload={mediaUpload.triggerFilePicker} inline />
         )}
-
-        {/* Editor Context Provider */}
-        <EditorContent editor={editor} />
-
+        <EditorContent editor={editor} className="journal-content" />
         {editor && ready && !recovery && <BubbleToolbar editor={editor} />}
-      </div>
-
-      {editor && ready && !recovery && (
-        <FloatingToolbar editor={editor} onImageUpload={mediaUpload.triggerFilePicker} />
-      )}
-    </motion.div>
+      </article>
+    </main>
   );
 };

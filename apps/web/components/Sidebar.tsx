@@ -107,6 +107,7 @@ export const Sidebar = () => {
     return (
       <button
         onClick={() => setSidebarOpen(true)}
+        aria-label="Open sidebar"
         className="fixed top-4 left-4 z-[60] cursor-pointer rounded-full border border-[var(--border-soft)] bg-[var(--card-bg)] p-2 text-[var(--text-muted)] shadow-sm transition-colors hover:text-[var(--ink-color)]"
       >
         <Menu size={20} />
@@ -132,6 +133,7 @@ export const Sidebar = () => {
           </h1>
           <button
             onClick={() => setSidebarOpen(false)}
+            aria-label="Close sidebar"
             className="cursor-pointer rounded-full p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--border-soft)] hover:text-[var(--ink-color)]"
           >
             <Menu size={18} />

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { Star, Tag, Folder, Plus, X, Sparkles, Loader2 } from "lucide-react";
+import { Star, Tag, Folder, Plus, X, Sparkles, Loader2, Smile } from "lucide-react";
 import { useJournalStore } from "@/store/useJournalStore";
 import { useTagStore } from "@/store/useTagStore";
 import { useCollectionStore } from "@/store/useCollectionStore";
@@ -90,10 +90,11 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
   };
 
   return (
-    <div className="mb-6 flex min-w-0 flex-col gap-3 border-b border-[var(--border-soft)] py-4 text-sm text-[var(--text-muted)]">
-      <div className="flex flex-wrap items-center gap-4">
+    <div className="journal-properties">
+      <div className="journal-property-row">
         <button
           onClick={toggleFavorite}
+          aria-pressed={entry.is_favorite}
           className={`flex items-center gap-1.5 transition-colors ${entry.is_favorite ? "text-yellow-500 hover:text-yellow-600" : "hover:text-[var(--ink-color)]"}`}
         >
           <Star size={16} fill={entry.is_favorite ? "currentColor" : "none"} />
@@ -103,10 +104,11 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
         <div className="relative" ref={collectionMenuRef}>
           <button
             onClick={() => setShowCollectionMenu(!showCollectionMenu)}
+            aria-expanded={showCollectionMenu}
             className="flex items-center gap-1.5 transition-colors hover:text-[var(--ink-color)]"
           >
             <Folder size={16} />
-            <span>Add to Collection</span>
+            <span>Collection</span>
           </button>
 
           {showCollectionMenu && (
@@ -129,6 +131,7 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
         </div>
 
         <button
+          aria-expanded={isSummaryExpanded}
           onClick={async () => {
             if (isSummaryExpanded) {
               setIsSummaryExpanded(false);
@@ -150,18 +153,19 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
           }`}
         >
           {isSummarizing ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
-          <span>{summary ? "View Summary" : "Generate Summary"}</span>
+          <span>Summary</span>
         </button>
       </div>
 
       {isSummaryExpanded && (
-        <div className="mt-2 flex w-full min-w-0 flex-col gap-3 overflow-hidden rounded-lg border border-[var(--border-soft)] bg-[var(--card-bg)] p-4 text-sm text-[var(--ink-color)] shadow-md">
+        <div className="journal-notice flex min-w-0 flex-col gap-3">
           <div className="flex items-center justify-between">
             <h3 className="flex items-center gap-2 font-serif text-base font-bold text-[var(--accent-color)]">
               <Sparkles size={16} /> AI Summary
             </h3>
             <button
               onClick={() => setIsSummaryExpanded(false)}
+              aria-label="Close summary"
               className="opacity-50 hover:opacity-100"
             >
               <X size={16} />
@@ -187,7 +191,7 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
         </div>
       )}
 
-      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+      <div className="journal-property-row">
         <Tag size={16} className="shrink-0 opacity-50" />
         {entry.tags?.map((tag: TagResponse) => (
           <span
@@ -202,6 +206,7 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
             <span className="truncate">{tag.name}</span>
             <button
               onClick={() => handleRemoveTag(tag.id)}
+              aria-label={`Remove tag ${tag.name}`}
               className="shrink-0 opacity-50 transition-opacity hover:opacity-100"
             >
               <X size={12} />
@@ -238,6 +243,7 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
                 />
                 <button
                   onClick={() => setShowTagInput(false)}
+                  aria-label="Cancel adding a tag"
                   className="p-1 opacity-50 hover:opacity-100"
                 >
                   <X size={14} />
@@ -285,15 +291,15 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
         ) : (
           <button
             onClick={() => setShowTagInput(true)}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--border-soft)]"
+            className="flex items-center gap-1 rounded-md px-1 transition-colors hover:bg-[var(--border-soft)]"
           >
-            <Plus size={14} />
+            <Plus size={13} aria-hidden="true" /> Add tag
           </button>
         )}
       </div>
 
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Star size={16} className="shrink-0 opacity-50" />
+      <div className="journal-property-row">
+        <Smile size={16} className="shrink-0 opacity-50" />
         {entry.moods?.map((mood: MoodResponse) => (
           <span
             key={mood.id}
@@ -309,6 +315,7 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
             </span>
             <button
               onClick={() => useJournalStore.getState().removeMood(entryId, mood.id)}
+              aria-label={`Remove mood ${mood.name}`}
               className="shrink-0 opacity-50 transition-opacity hover:opacity-100"
             >
               <X size={12} />
@@ -319,9 +326,10 @@ export const EditorProperties: React.FC<EditorPropertiesProps> = ({ entryId }) =
         <div className="relative" ref={moodMenuRef}>
           <button
             onClick={() => setShowMoodMenu(!showMoodMenu)}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--border-soft)]"
+            aria-expanded={showMoodMenu}
+            className="flex items-center gap-1 rounded-md px-1 transition-colors hover:bg-[var(--border-soft)]"
           >
-            <Plus size={14} />
+            <Plus size={13} aria-hidden="true" /> Add mood
           </button>
 
           {showMoodMenu && (

@@ -110,7 +110,8 @@ export function useEditorCore(options: UseEditorCoreOptions): Editor | null {
     // Editor attributes and styling
     editorProps: {
       attributes: {
-        class: `w-full bg-transparent border-none outline-none ${fontClass} text-xl md:text-2xl leading-relaxed text-[var(--ink-color)] placeholder:text-[var(--text-muted)] placeholder:opacity-50 min-h-[50vh]`,
+        class: `journal-document ${fontClass}`,
+        "aria-label": "Journal entry body",
       },
 
       // Handle pasted content
